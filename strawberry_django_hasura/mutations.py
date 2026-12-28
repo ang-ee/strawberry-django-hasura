@@ -27,34 +27,84 @@ from dataclasses import dataclass
 from typing import Any
 
 import strawberry
+from django.core.exceptions import ValidationError
 from django.db.models import Model, QuerySet
+from django.forms import ModelChoiceField
 from strawberry import UNSET
 from strawberry.types import get_object_definition
 from strawberry_django.mutations import resolvers
+from strawberry_django.queryset import run_type_get_queryset
+
+from .connection import _optimize_queryset
 
 
 @dataclass(frozen=True)
 class ModelWriteBackend:
-    """The default ``write_backend``: strawberry-django validates and saves."""
+    """The default ``write_backend``: strawberry-django validates and saves.
 
+    A linked row must be one that the ``get_queryset`` of its type returns.
+    The saved row is read again for the client's selection, and is ``None``
+    when ``get_queryset`` no longer returns it.
+    """
+
+    node: type
     model: type[Model]
     id_column: str
+    get_queryset: Callable[[strawberry.Info], QuerySet[Any]]
     row_by_id: Callable[[strawberry.Info, str], QuerySet[Any]]
 
     def create(self, info: strawberry.Info, data: dict[str, Any]) -> Any:
-        return resolvers.create(
-            info, self.model, data, key_attr=self.id_column
-        )
+        data = self._link(info, data)
+        row = resolvers.create(info, self.model, data, key_attr=self.id_column)
+        return self._read(info, self.get_queryset(info).filter(pk=row.pk))
 
     def update(
         self, info: strawberry.Info, pk: str, data: dict[str, Any]
     ) -> Any:
         row = self.row_by_id(info, pk).get()
-        return resolvers.update(info, row, data, key_attr=self.id_column)
+        data = self._link(info, data)
+        resolvers.update(info, row, data, key_attr=self.id_column)
+        return self._read(info, self.get_queryset(info).filter(pk=row.pk))
 
     def delete(self, info: strawberry.Info, pk: str) -> Any | None:
-        row = self.row_by_id(info, pk).first()
+        row = self._read(info, self.row_by_id(info, pk))
         return None if row is None else resolvers.delete(info, row)
+
+    def _read(self, info: strawberry.Info, rows: QuerySet[Any]) -> Any | None:
+        return _optimize_queryset(rows, info).first()
+
+    def _link(
+        self, info: strawberry.Info, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Replace the ids of linked rows with the rows themselves."""
+        definition = get_object_definition(self.node, strict=True)
+        types = {
+            getattr(field, "django_name", None) or field.python_name: getattr(
+                field, "django_type", None
+            )
+            for field in definition.fields
+        }
+        linked: dict[str, Any] = {}
+        errors: dict[str, ValidationError] = {}
+        for name, value in data.items():
+            related = self.model._meta.get_field(name).related_model
+            if related is None or value is None:
+                continue
+            rows = run_type_get_queryset(
+                related._default_manager.all(), types.get(name), info
+            )
+            choice = ModelChoiceField(rows, to_field_name=self.id_column)
+            try:
+                linked[name] = (
+                    [choice.clean(item) for item in value]
+                    if isinstance(value, list)
+                    else choice.clean(value)
+                )
+            except ValidationError as error:
+                errors[name] = error
+        if errors:
+            raise ValidationError(errors)
+        return data | linked
 
 
 def input_to_dict(value: Any) -> dict[str, Any]:

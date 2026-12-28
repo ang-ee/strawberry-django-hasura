@@ -37,8 +37,8 @@ the optional `aggregate_name` override; an override must be unique in a schema.
 
 ## Mutations (provider derives these operation names)
 
-- `insert_notes_one(object: notes_insert_input!): Note!`
-- `update_notes_by_pk(pk_columns: notes_pk_columns_input!, _set: notes_set_input!): Note!`
+- `insert_notes_one(object: notes_insert_input!): Note`
+- `update_notes_by_pk(pk_columns: notes_pk_columns_input!, _set: notes_set_input!): Note`
 - `delete_notes_by_pk(id: String!): Note`
 
 ### Caller-declared root arguments (opt-in)
@@ -50,8 +50,8 @@ Strawberry-compatible input type. For example,
 `update_arguments={"expected_revision": int}` emit:
 
 ```graphql
-insert_notes_one(object: notes_insert_input!, client_creation_key: String = null): Note!
-update_notes_by_pk(pk_columns: notes_pk_columns_input!, _set: notes_set_input!, expected_revision: Int = null): Note!
+insert_notes_one(object: notes_insert_input!, client_creation_key: String = null): Note
+update_notes_by_pk(pk_columns: notes_pk_columns_input!, _set: notes_set_input!, expected_revision: Int = null): Note
 delete_notes_by_pk(id: String!): Note
 ```
 
@@ -361,13 +361,16 @@ underscore-prefixed extras.
 
 ORM roots compose Strawberry Django's resolver and optimizer facilities for
 sync and async execution. Sources supplied to the builder define root row
-scope; the builder does not apply a second node-level `get_queryset` policy
+scope, and the node type's `get_queryset` does when none is supplied; the
+builder does not apply a second node-level `get_queryset` policy
 after pagination. Backend authorization, validation, relation-ID checks and
 transactionality remain in the caller's `WriteBackend`. Without one,
 strawberry-django validates (`full_clean`) and saves in a transaction: update
 and delete reach only the rows `get_queryset` returns (an unknown id raises
 `DoesNotExist` on update and returns `null` on delete), and a linked row is
-named by its own `id_column` and is not scoped. `nested` and `field_id_decode`
+named by its own `id_column` and must be one its type's `get_queryset`
+returns (a `ValidationError` on that field otherwise). The saved row is read
+again for the client's selection. `nested` and `field_id_decode`
 need a caller's backend. GraphQL meta fields
 such as `__typename` are never forwarded as ORM aggregate measures.
 

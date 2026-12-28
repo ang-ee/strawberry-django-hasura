@@ -11,11 +11,23 @@ and this project adheres to
 
 - `write_backend` is optional on `hasura_resource`. Without it,
   strawberry-django validates and saves the model, and update and delete reach
-  only the rows `get_queryset` returns. `nested` and `field_id_decode` still
-  need a `write_backend`.
+  only the rows `get_queryset` returns. A linked row must be one that the
+  `get_queryset` of its type returns; otherwise that field gets a
+  `ValidationError`. The saved row is read again for the client's selection,
+  so annotated fields work. `nested` and `field_id_decode` still need a
+  `write_backend`.
+- `get_queryset` is optional on `hasura_resource`. Without it, the
+  `get_queryset` of the node type is used, so one rule covers lists, details
+  and links.
+- `HasuraResource.row_by_id(info, id)` gives a handwritten mutation its row,
+  within the same scope.
 
 ### Changed
 
+- **Breaking:** `insert_<resource>_one` and `update_<resource>_by_pk` are
+  nullable, as in Hasura. One refused mutation no longer empties the answer of
+  the others in the same request, and the result is `null` when the saved row
+  is no longer visible. To upgrade, handle `null` in the client.
 - **Breaking:** a django-choices-field column (`TextChoicesField`,
   `IntegerChoicesField`) now uses its own GraphQL enum in filters and in
   insert and `_set` inputs, so a client sends back the name it reads

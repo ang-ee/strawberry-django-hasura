@@ -75,4 +75,5 @@ def test_group_count_metadata_is_appended_for_positional_compatibility():
         "insert_argument_names",
         "update_argument_names",
         "row_model",
+        "row_by_id",
     ]

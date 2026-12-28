@@ -47,13 +47,13 @@ def test_declared_mutation_arguments_are_optional_root_only_and_snake_case():
     insert_marker = (
         "insert_write_boundaries_one("
         "object: write_boundaries_insert_input!, "
-        "client_creation_key: String = null): WriteBoundaryNode!"
+        "client_creation_key: String = null): WriteBoundaryNode"
     )
     update_marker = (
         "update_write_boundaries_by_pk("
         "pk_columns: write_boundaries_pk_columns_input!, "
         "_set: write_boundaries_set_input!, "
-        "expected_revision: Int = null): WriteBoundaryNode!"
+        "expected_revision: Int = null): WriteBoundaryNode"
     )
     assert insert_marker in sdl
     assert update_marker in sdl
@@ -112,9 +112,9 @@ CRUD_MARKERS = [
     "offset: Int",
     "): [Note!]!",
     "notes_by_pk(id: String!): Note",
-    "insert_notes_one(object: notes_insert_input!): Note!",
+    "insert_notes_one(object: notes_insert_input!): Note",
     "update_notes_by_pk(pk_columns: notes_pk_columns_input!,"
-    " _set: notes_set_input!): Note!",
+    " _set: notes_set_input!): Note",
     "delete_notes_by_pk(id: String!): Note",
     "input notes_bool_exp {",
     "input notes_order_by {",

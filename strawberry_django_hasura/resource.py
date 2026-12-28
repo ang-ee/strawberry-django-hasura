@@ -50,6 +50,7 @@ from strawberry_django.fields.types import (
     field_type_map,
     input_field_type_map,
 )
+from strawberry_django.queryset import run_type_get_queryset
 from strawberry_django.resolvers import django_resolver
 from strawberry_django_aggregates import AggregateBuilder, group_by_alias
 
@@ -203,6 +204,8 @@ class HasuraResource:
     ``aggregate`` payload (the native ``<Model>Aggregate`` on the model path,
     the count-only ``<Node>Aggregate`` on the row-source path). Groupable
     resources expose both ``groups_root`` and the exact ``groups_count_root``.
+    ``row_by_id(info, id)`` returns the queryset of the one row a handwritten
+    mutation works on, within the resource's row scope.
     ``insert_argument_names`` and ``update_argument_names`` are tuples of
     declared root argument names. ``row_model`` is set only on a groupable
     row-source resource: the abstract Django model (the aggregate owner's
@@ -251,6 +254,7 @@ class HasuraResource:
     update_argument_names: tuple[str, ...] = ()
     # Appended for positional-constructor compatibility with <= 0.13.x.
     row_model: type[Model] | None = None
+    row_by_id: Callable[[strawberry.Info, str], QuerySet[Any]] | None = None
 
 
 def _column_python_type(field: Any, *, for_input: bool = False) -> Any:
@@ -638,7 +642,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     update: bool = True,
     delete: bool = True,
     field_id_decode: Mapping[str, Callable[[Any], Any]] | None = None,
-    get_queryset: Callable[[strawberry.Info], QuerySet[Any]],
+    get_queryset: Callable[[strawberry.Info], QuerySet[Any]] | None = None,
     prepare_filter_queryset: Callable[[QuerySet[Any], Q], QuerySet[Any]]
     | None = None,
     get_aggregate_queryset: (
@@ -710,13 +714,16 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     are public ids and must be decoded before the Django lookup, e.g. a
     foreign-key column exposed as a public id.
     ``get_queryset(info)`` returns the already row-scoped base source for
-    list/detail reads. ``get_aggregate_queryset(info)`` can override the source
-    used by aggregate math and groups when a consumer needs a different
+    list/detail reads. Omit it to use the ``get_queryset`` of ``node``, which
+    strawberry-django also applies wherever another type links to it.
+    ``get_aggregate_queryset(info)`` can override the source used by aggregate
+    math and groups when a consumer needs a different
     queryset policy there; aggregate ``nodes`` still use ``get_queryset``.
     ``write_backend`` is the authorized-write seam (:class:`WriteBackend`).
     Omit it to validate and save with strawberry-django; an update or delete
     then reaches only the rows ``get_queryset`` returns, and a linked row is
-    named by its own ``id_column``.
+    named by its own ``id_column`` and must be one its type's ``get_queryset``
+    returns.
     ``id_decode`` / ``id_column`` map the public ``id`` operand onto the ORM
     lookup for the sqid boundary (defaults to a raw-pk project).
 
@@ -728,6 +735,14 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     """
     res = name or model.__name__.lower()
 
+    if get_queryset is None:
+
+        def get_queryset(info: strawberry.Info) -> QuerySet[Any]:
+            rows: QuerySet[Any] = run_type_get_queryset(
+                model._default_manager.all(), node, info
+            )
+            return rows
+
     def row_by_id(info: strawberry.Info, id: str) -> QuerySet[Any]:
         lookup = id_decode(id) if id_decode is not None else id
         return get_queryset(info).filter(**{id_column: lookup})
@@ -737,7 +752,9 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
             raise TypeError(
                 "nested= and field_id_decode= require a write_backend"
             )
-        write_backend = ModelWriteBackend(model, id_column, row_by_id)
+        write_backend = ModelWriteBackend(
+            node, model, id_column, get_queryset, row_by_id
+        )
     insert_arguments = dict(insert_arguments or {})
     update_arguments = dict(update_arguments or {})
     caller_arguments: dict[str, list[Parameter]] = {"insert": [], "update": []}
@@ -1141,7 +1158,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
             "self": Any,
             "info": strawberry.Info,
             "object": insert_input,
-            "return": node,
+            "return": node | None,
         }
         mutation_fields[insert_one_root] = _mutation_with_arguments(
             resolve_insert,
@@ -1169,7 +1186,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
             "info": strawberry.Info,
             "pk_columns": pk_columns_input,
             "_set": set_input,
-            "return": node,
+            "return": node | None,
         }
         mutation_fields[update_by_pk_root] = _mutation_with_arguments(
             resolve_update,
@@ -1224,6 +1241,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
         ],
         name=res,
         node_type=node,
+        row_by_id=row_by_id,
         filter_type=bool_exp,
         order_by_type=order_by_input,
         insert_input_type=insert_input,
