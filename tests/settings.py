@@ -38,6 +38,9 @@ INSTALLED_APPS = [
     "django.contrib.auth",
     "tests.apps.TestsConfig",
 ]
+# The test models have no migrations, and Django creates such tables first. The
+# tables they link to are created with them.
+MIGRATION_MODULES = {"auth": None, "contenttypes": None}
 
 USE_TZ = True
 TIME_ZONE = "UTC"

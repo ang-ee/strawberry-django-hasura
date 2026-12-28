@@ -97,3 +97,8 @@ django_settings_module = "tests.settings"
 # cannot analyze it. Treat its imports as untyped until it ships one.
 module                 = "strawberry_django_aggregates.*"
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Only the test models use django-sqids, which ships no py.typed marker either.
+module                 = "django_sqids.*"
+ignore_missing_imports = true

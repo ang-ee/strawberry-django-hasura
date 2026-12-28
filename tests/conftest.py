@@ -26,6 +26,7 @@ def pytest_configure() -> None:
         DEBUG=test_settings.DEBUG,
         DATABASES=test_settings.DATABASES,
         INSTALLED_APPS=test_settings.INSTALLED_APPS,
+        MIGRATION_MODULES=test_settings.MIGRATION_MODULES,
         USE_TZ=test_settings.USE_TZ,
         TIME_ZONE=test_settings.TIME_ZONE,
         DEFAULT_AUTO_FIELD=test_settings.DEFAULT_AUTO_FIELD,

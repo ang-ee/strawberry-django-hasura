@@ -12,6 +12,8 @@ imports it.
 
 from __future__ import annotations
 
+from typing import Any
+
 from django.contrib.contenttypes.fields import (
     GenericForeignKey,
     GenericRelation,
@@ -28,7 +30,7 @@ from django_sqids import SqidsField
 class KnownIds(In):
     """The lookup the README recommends for Django 6.1."""
 
-    def get_prep_lookup(self):
+    def get_prep_lookup(self) -> Any:
         ids = super().get_prep_lookup()
         if not self.rhs_is_direct_value():
             return ids
@@ -151,7 +153,7 @@ class InvoiceLineModel(models.Model):
         app_label = "tests"
         order_with_respect_to = "invoice"
 
-    def clean(self):
+    def clean(self) -> None:
         self.note = self.note or self.title.upper()
         if self.title == "free" and self.price:
             raise ValidationError("A free line has no price.")
