@@ -38,6 +38,7 @@ import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from dataclasses import fields as dataclass_fields
 from enum import Flag
 from inspect import Parameter, signature
 from typing import Any, Protocol, cast
@@ -46,6 +47,8 @@ import strawberry
 from django.core.exceptions import FieldDoesNotExist
 from django.db.models import Choices, Field, Model, Q, QuerySet
 from strawberry import UNSET
+from strawberry.types import get_object_definition
+from strawberry.types.field import StrawberryField
 from strawberry_django.fields.types import (
     field_type_map,
     input_field_type_map,
@@ -255,6 +258,64 @@ class HasuraResource:
     # Appended for positional-constructor compatibility with <= 0.13.x.
     row_model: type[Model] | None = None
     row_by_id: Callable[[strawberry.Info, str], QuerySet[Any]] | None = None
+    options: Mapping[str, Any] | None = None
+
+    def extend(
+        self,
+        *,
+        filterable: Sequence[str] = (),
+        sortable: Sequence[str] = (),
+        aggregatable: Sequence[str] = (),
+        groupable: Sequence[str] = (),
+        writable: Sequence[str] = (),
+        insertable: Sequence[str] = (),
+        updatable: Sequence[str] = (),
+    ) -> None:
+        """Add columns to the lists this resource was made with.
+
+        For an app that adds fields to another app's model. Call it before the
+        schema is built: the resource is built again with the longer lists, and
+        the root fields that schemas already inherit from ``query`` and
+        ``mutation`` are pointed at the new version.
+        """
+        if self.options is None:
+            raise TypeError(f"{self.name} was not made by hasura_resource")
+        if groupable and not self.options["groupable"]:
+            raise TypeError(
+                f"{self.name} has no groups root to extend; "
+                "give hasura_resource a groupable column first"
+            )
+        added = {
+            "filterable": filterable,
+            "sortable": sortable,
+            "aggregatable": aggregatable,
+            "groupable": groupable,
+            "writable": writable,
+            "insertable": [*writable, *insertable],
+            "updatable": [*writable, *updatable],
+        }
+        options = dict(self.options)
+        for name, columns in added.items():
+            # None means every editable column, so it needs nothing added
+            if options[name] is not None:
+                options[name] = [*options[name], *columns]
+        rebuilt = hasura_resource(**options)
+        for holder in ("query", "mutation"):
+            new = {
+                field.python_name: field
+                for field in _root_fields(getattr(rebuilt, holder))
+            }
+            for field in _root_fields(getattr(self, holder)):
+                vars(field).update(vars(new[field.python_name]))
+        for member in dataclass_fields(self):
+            if member.name not in {"query", "mutation"}:
+                object.__setattr__(
+                    self, member.name, getattr(rebuilt, member.name)
+                )
+
+
+def _root_fields(holder: type) -> list[StrawberryField]:
+    return get_object_definition(holder, strict=True).fields
 
 
 def _column_python_type(field: Any, *, for_input: bool = False) -> Any:
@@ -733,6 +794,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     snake_case. Output node fields remain caller-owned: explicitly name them
     or use ``hasura_config()`` when snake_case is required on those fields.
     """
+    options = dict(locals())
     res = name or model.__name__.lower()
 
     if get_queryset is None:
@@ -1242,6 +1304,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
         name=res,
         node_type=node,
         row_by_id=row_by_id,
+        options=options,
         filter_type=bool_exp,
         order_by_type=order_by_input,
         insert_input_type=insert_input,

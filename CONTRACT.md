@@ -510,6 +510,22 @@ type notes_group {
   additive).
 
 
+## Extending a resource from another app
+
+An app that adds fields to another app's model adds them to its resource too:
+
+```python
+from notes.schema import notes
+
+notes.extend(filterable=["rating"], sortable=["rating"], writable=["rating"])
+```
+
+The lists have the same names and meaning as those of `hasura_resource`, and are
+added to the owner's. Call `extend` before the schema is built, for example in the
+app's own `schema.py`. `groupable` needs a resource that already has a groups root.
+The output type is extended separately, with
+`strawberry_django.type(..., name="...", extend=True)`.
+
 ## Resource-local aggregate and filtering configuration
 
 The hasura_resource builder accepts three optional mappings. They are copied
