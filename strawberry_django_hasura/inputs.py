@@ -21,6 +21,7 @@ import sys
 import types
 import uuid
 from collections.abc import Collection, Mapping
+from enum import Enum
 from inspect import Parameter
 from itertools import count
 from keyword import iskeyword
@@ -36,6 +37,7 @@ from .comparisons import (
     DateComparison,
     DateTimeComparison,
     DecimalComparison,
+    EnumComparison,
     FloatComparison,
     IDComparison,
     IntComparison,
@@ -80,6 +82,8 @@ def comparison_for_python_type(
     """
     if public_id:
         return IDComparison
+    if isinstance(python, type) and issubclass(python, Enum):
+        return cast("type", EnumComparison[python])
     comparison = COMPARISON_FOR_TYPE.get(python)
     if comparison is None:
         raise TypeError(

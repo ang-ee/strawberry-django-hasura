@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -88,6 +88,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/78/29/ac41e16097af67066d97a7d5775c5d8e7efc5d0284f6b0a159e07b9adb92/django-6.0.6.tar.gz", hash = "sha256:ad03916ba59523d781ae5c3f631960c23d69a9d9c43cecda52fc23b47e953713", size = 10905525, upload-time = "2026-06-03T13:02:46.503Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/eb/50/23f9dc45483419a3cc2085b498b25adfbf10642b2941c73e6d2dfaffc9ab/django-6.0.6-py3-none-any.whl", hash = "sha256:25148b1194c47c2e685e5f5e9c5d59c78b075dfd282cb9618861ba6c1708f4d2", size = 8373354, upload-time = "2026-06-03T13:02:41.72Z" },
+]
+
+[[package]]
+name = "django-choices-field"
+version = "5.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "django" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7c/df/763d5d58bc543c69a2a33c8d2551a75472eeb0576111e117e48d4711e17e/django_choices_field-5.0.0.tar.gz", hash = "sha256:251cac963985489dab7b474c749930dc3aecdbfaf7ec0f0d49aca964e72783a5", size = 6302, upload-time = "2026-12-21T11:34:18.426Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9c/e0/eb2f8c370767943811d1269f5db8592e6c7e695f0be432fa353696ec2579/django_choices_field-5.0.0-py3-none-any.whl", hash = "sha256:e36df9caf9269007c2f009eac361a913b58b1eef71188c9329c4ba5e63719d6f", size = 6991, upload-time = "2026-12-21T11:34:19.132Z" },
 ]
 
 [[package]]
@@ -390,6 +402,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "django-choices-field" },
     { name = "django-stubs" },
     { name = "mypy" },
     { name = "psycopg", extra = ["binary"] },
@@ -408,6 +421,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "django-choices-field", specifier = ">=5" },
     { name = "django-stubs", specifier = ">=5" },
     { name = "mypy", specifier = ">=1.10" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3" },

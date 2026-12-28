@@ -13,6 +13,7 @@ imports it.
 from __future__ import annotations
 
 from django.db import models
+from django_choices_field import IntegerChoicesField, TextChoicesField
 
 
 class NoteModel(models.Model):
@@ -26,6 +27,26 @@ class NoteModel(models.Model):
     # sum/min/max stay exact strings, never a lossy Float.
     price = models.DecimalField(max_digits=18, decimal_places=6, default=0)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = "tests"
+
+
+class TaskModel(models.Model):
+    """Choices columns whose enum names differ from the stored values."""
+
+    class Status(models.TextChoices):
+        TO_DO = "todo", "To do"
+        IN_PROGRESS = "wip", "In progress"
+        DONE = "done", "Done"
+
+    class Priority(models.IntegerChoices):
+        LOW = 1, "Low"
+        HIGH = 2, "High"
+
+    title = models.CharField(max_length=40)
+    status = TextChoicesField(choices_enum=Status, default=Status.TO_DO)
+    priority = IntegerChoicesField(choices_enum=Priority, null=True)
 
     class Meta:
         app_label = "tests"
@@ -80,6 +101,7 @@ __all__ = [
     "ChapterModel",
     "NoteModel",
     "TagModel",
+    "TaskModel",
 ]
 
 

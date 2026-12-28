@@ -38,12 +38,13 @@ import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from enum import Flag
 from inspect import Parameter, signature
 from typing import Any, Protocol, cast
 
 import strawberry
 from django.core.exceptions import FieldDoesNotExist
-from django.db.models import Field, Model, Q, QuerySet
+from django.db.models import Choices, Field, Model, Q, QuerySet
 from strawberry import UNSET
 from strawberry_django.fields.types import (
     field_type_map,
@@ -267,6 +268,18 @@ def _column_python_type(field: Any, *, for_input: bool = False) -> Any:
         field, "one_to_one", False
     ):
         return _column_python_type(field.target_field, for_input=for_input)
+    # A django-choices-field column carries its enum, as strawberry-django
+    # reads it, so filters and writes take the names that reads return. A flag
+    # column is not one choice; it stays an integer.
+    choices_enum = getattr(field, "choices_enum", None)
+    if (
+        isinstance(choices_enum, type)
+        and issubclass(choices_enum, Choices)
+        and not issubclass(choices_enum, Flag)
+    ):
+        if not hasattr(choices_enum, "__strawberry_definition__"):
+            strawberry.enum(choices_enum)
+        return choices_enum
     type_map = (
         field_type_map | input_field_type_map if for_input else field_type_map
     )

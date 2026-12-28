@@ -100,6 +100,11 @@ composition:
   (the full numeric operator set above, with strawberry `Decimal` operands —
   exact strings on the wire), **not** `Float_comparison_exp`; a
   high-precision money/quantity value round-trips without a lossy double
+- choices: a django-choices-field column takes `<Enum>_comparison_exp`, for
+  example `status: NoteStatus_comparison_exp`, with `_eq, _neq, _in, _nin,
+  _is_null` over the enum its node field returns (`DRAFT`, not the stored
+  `draft`); its insert and `_set` inputs take the same enum. A plain
+  `choices=` column stays `String`
 - JSON: `_contains` for object/list containment, plus equality/null operators
 - date / time: `Date_comparison_exp` and `Time_comparison_exp` preserve the
   output scalar (`Date` / `Time`) for equality, ordering, and membership

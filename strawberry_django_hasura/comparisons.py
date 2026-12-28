@@ -23,10 +23,9 @@ registered raises rather than being silently dropped (see
 ``filtering.comparison_to_q``).
 """
 
-from __future__ import annotations
-
 import datetime
 import decimal
+from enum import Enum
 
 import strawberry
 from strawberry import UNSET
@@ -192,4 +191,20 @@ class IDComparison:
     neq: str | None = strawberry.field(name="_neq", default=UNSET)
     in_: list[str] | None = strawberry.field(name="_in", default=UNSET)
     nin: list[str] | None = strawberry.field(name="_nin", default=UNSET)
+    is_null: bool | None = strawberry.field(name="_is_null", default=UNSET)
+
+
+@strawberry.input(name="_comparison_exp")
+class EnumComparison[EnumT: Enum]:
+    """Comparison for a choices column, over the column's own GraphQL enum.
+
+    Strawberry puts the enum's name in front: ``EnumComparison[NoteStatus]`` is
+    ``NoteStatus_comparison_exp``. An enum has no order or text pattern, so
+    only equality, membership and null apply.
+    """
+
+    eq: EnumT | None = strawberry.field(name="_eq", default=UNSET)
+    neq: EnumT | None = strawberry.field(name="_neq", default=UNSET)
+    in_: list[EnumT] | None = strawberry.field(name="_in", default=UNSET)
+    nin: list[EnumT] | None = strawberry.field(name="_nin", default=UNSET)
     is_null: bool | None = strawberry.field(name="_is_null", default=UNSET)
