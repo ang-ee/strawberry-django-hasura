@@ -5,17 +5,11 @@ order_by + limit/offset), the free ``notes_aggregate { aggregate nodes }``,
 ``notes_by_pk``, and ``insert_notes_one`` / ``update_notes_by_pk`` /
 ``delete_notes_by_pk`` — over a single in-memory model, built in ONE call to
 :func:`~strawberry_django_hasura.hasura_resource`. The builder assembles the
-whole Hasura surface (inputs, query/mutation roots, the free aggregate) and
-pins the snake_case wire names itself, so this fixture reads like
+whole Hasura surface (inputs, query/mutation roots, the free aggregate), so
+this fixture reads like
 ``CONTRACT.md`` with no per-resource hand-wiring.
 
-It also demonstrates the **sqid boundary**: the public ``id`` is an opaque sqid
-(the raw pk is hidden), and the pk-arg surface (``notes_by_pk(id:)``,
-``pk_columns.id``, ``where.id._eq``) is GraphQL ``String`` — refine's
-``idType: "String"`` declares the id variable ``$id: String!`` verbatim, never
-``ID``. The encode/decode is the consumer's concern; the builder takes the
-``id_decode`` hook (it decodes at the ``where`` / by-pk boundary) and the
-``NoteWriteBackend`` decodes at the write boundary.
+The ``id`` clients see is a ``SqidsField``, which converts its own values.
 
 The caller MUST configure Django settings + call ``django.setup()`` BEFORE
 importing this module — ``hasura_resource`` introspects the model relation tree
@@ -37,22 +31,16 @@ import strawberry_django
 from django.db import models, transaction
 from strawberry import auto
 
-from strawberry_django_hasura import hasura_resource
+from strawberry_django_hasura import hasura_config, hasura_resource
 from tests.models import NoteModel
-
-# --- sqid boundary -----------------------------------------------------------
-# Toy reversible opaque-string codec over the integer pk (the real Angee uses
-# ``sqids``). Enough to prove the stock provider roundtrips an opaque string id
-# through the pk-centric ops with only ``idType: "String"``.
-_SQID_SALT = 1000
 
 
 def encode_sqid(pk: int) -> str:
-    return f"sq{pk + _SQID_SALT}"
+    return NoteModel(pk=pk).sqid
 
 
 def decode_sqid(sqid: str) -> int:
-    return int(str(sqid).removeprefix("sq")) - _SQID_SALT
+    return NoteModel._meta.get_field("sqid").get_prep_value(sqid)
 
 
 @strawberry_django.type(NoteModel)
@@ -142,25 +130,18 @@ resource = hasura_resource(
     ],
     sortable=["title", "word_count", "price", "updated_at"],
     aggregatable=["word_count", "price"],
-    aggregate_name="Note",
     groupable=["status", "updated_at"],
     get_queryset=get_queryset,
     write_backend=NoteWriteBackend(),
-    id_decode=decode_sqid,
+    id_column="sqid",
 )
 
 
-# NOTE: no ``config=hasura_config()``. The builder pins the snake_case wire
-# names itself (per generated field / argument / aggregate-type field), while
-# the node explicitly names its snake_case output fields. The resource
-# is correct on a stock *camelCase* schema — proving a consumer like Angee,
-# which cannot install a schema-wide snake-case converter, gets snake_case
-# wire names for the Hasura surface for free. ``hasura_config()`` stays an
-# optional convenience for a schema dedicated to a single dialect.
 schema = strawberry.Schema(
     query=resource.query,
     mutation=resource.mutation,
     types=resource.types,
+    config=hasura_config(),
 )
 
 

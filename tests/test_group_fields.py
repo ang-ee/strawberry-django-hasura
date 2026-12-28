@@ -17,18 +17,17 @@ from strawberry_django_hasura import (
     GroupField,
     GroupFieldBatch,
     InMemoryRowSource,
+    hasura_config,
     hasura_resource,
     hasura_run_query_resource,
 )
-from tests.demo_schema import Note, NoteWriteBackend, decode_sqid, seed
+from tests.demo_schema import Note, NoteWriteBackend, seed
 from tests.models import NoteModel
 from tests.test_async import _run_async
 
 
 @strawberry.type
 class TitleSample:
-    """A caller-owned type: its snake_case field keeps the schema's naming."""
-
     first_title: str
 
 
@@ -60,7 +59,7 @@ def _resource(calls: list[GroupFieldBatch], **fields: GroupField):
         groupable=["status"],
         get_queryset=lambda info: NoteModel.objects.all(),
         write_backend=NoteWriteBackend(),
-        id_decode=decode_sqid,
+        id_column="sqid",
         group_fields=fields
         or {
             "titles": GroupField(
@@ -78,6 +77,7 @@ def _schema(resource) -> strawberry.Schema:
         query=resource.query,
         mutation=resource.mutation,
         types=resource.types,
+        config=hasura_config(),
     )
 
 
@@ -158,7 +158,7 @@ def test_an_unselected_group_field_costs_nothing(seeded_notes):
     assert calls == []
 
 
-def test_a_group_field_declares_its_wire_names_and_keeps_caller_types():
+def test_a_group_field_keeps_the_names_it_declares():
     calls: list[GroupFieldBatch] = []
     sample = GroupField(
         type=TitleSample | None,
@@ -166,8 +166,7 @@ def test_a_group_field_declares_its_wire_names_and_keeps_caller_types():
     )
     sdl = str(_schema(_resource(calls, sample=sample)))
     assert "sample: TitleSample" in sdl
-    # The group container is pinned without descending into a caller type.
-    assert "firstTitle: String!" in sdl
+    assert "first_title: String!" in sdl
     sdl = str(_schema(_resource(calls)))
     assert "titles(max_titles: Int! = 5): [String!]!" in sdl
 
@@ -319,7 +318,7 @@ def test_a_row_source_resource_declares_group_fields_too():
         group_fields={"ids": GroupField(type=list[str], resolve=ids)},
     )
     result = strawberry.Schema(
-        query=resource.query, types=resource.types
+        query=resource.query, types=resource.types, config=hasura_config()
     ).execute_sync(
         "query { status_rows_groups(group_by: [{ field: STATUS }], "
         'order_by: [{ field: "status" }]) { key { status } ids } }'

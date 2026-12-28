@@ -11,8 +11,8 @@ from asgiref.sync import sync_to_async
 from django.db import connections
 from strawberry_django.optimizer import DjangoOptimizerExtension
 
-from strawberry_django_hasura import hasura_resource
-from tests.demo_schema import Note, NoteWriteBackend, decode_sqid, seed
+from strawberry_django_hasura import hasura_config, hasura_resource
+from tests.demo_schema import Note, NoteWriteBackend, seed
 from tests.models import NoteModel
 from tests.test_optimizer import _build_schema, _seed
 
@@ -43,13 +43,14 @@ def test_async_model_reads_and_mutations(optimizer):
         groupable=["status"],
         get_queryset=lambda info: NoteModel.objects.all(),
         write_backend=NoteWriteBackend(),
-        id_decode=decode_sqid,
+        id_column="sqid",
     )
     schema = strawberry.Schema(
         query=resource.query,
         mutation=resource.mutation,
         types=resource.types,
         extensions=[DjangoOptimizerExtension] if optimizer else [],
+        config=hasura_config(),
     )
 
     async def exercise():
@@ -159,6 +160,7 @@ def test_root_scope_is_not_reapplied_by_node_hook_after_pagination(
         query=resource.query,
         types=resource.types,
         extensions=[DjangoOptimizerExtension],
+        config=hasura_config(),
     )
     document = """{
       scoped_notes(limit: 1) {title}

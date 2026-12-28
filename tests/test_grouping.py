@@ -82,7 +82,7 @@ def test_groups_having_filters_on_an_aggregate(schema, seeded_notes):
         """
         query {
           notes_groups(
-            group_by: [{ field: STATUS }], having: { count_gt: 1 }
+            group_by: [{ field: STATUS }], having: {count: {_gt: 1}}
           ) {
             key { status }
             aggregate { count }
@@ -147,7 +147,7 @@ def test_groups_count_applies_where_and_having(schema, seeded_notes):
           notes_groups_count(
             group_by: [{ field: STATUS }],
             where: $where,
-            having: { count_gt: 1 }
+            having: {count: {_gt: 1}}
           )
         }
         """,

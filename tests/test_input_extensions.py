@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from inspect import signature
+from types import SimpleNamespace
 
 import pytest
 import strawberry
 
-from strawberry_django_hasura import input_to_dict
+from strawberry_django_hasura import hasura_config, input_to_dict
 from tests.models import BookModel
 from tests.test_nested_insert import (
     BookWithChaptersWriteBackend,
@@ -91,7 +92,7 @@ def test_input_extensions_reach_create_and_update(
     else:
         mutation.update_write_boundaries_by_pk(
             info=None,
-            pk_columns=resource.pk_columns_input_type(id="opaque-42"),
+            pk_columns=SimpleNamespace(id="opaque-42"),
             _set=value,
         )
 
@@ -120,13 +121,18 @@ def test_nested_insert_reduces_extension_fields(extension_value):
     backend = CapturingBackend()
     resource = _book_with_chapters_resource(write_backend=backend)
     child_type = resource.nested_input_types["chapters"]
+    envelope = next(
+        t
+        for t in resource.types
+        if t.__name__ == "books_chapters_arr_rel_insert_input"
+    )
     child = child_type(title="Parsing", position=1)
     child.annotation = extension_value
     child._internal = "ignored"
     value = resource.insert_input_type(
         title="Compiler",
         author="author-42",
-        chapters=resource.nested_arr_input_types["chapters"](data=[child]),
+        chapters=envelope(data=[child]),
     )
 
     resource.mutation().insert_books_one(info=None, object=value)
@@ -168,6 +174,7 @@ def test_input_extensions_through_schema_execution():
         query=resource.query,
         mutation=resource.mutation,
         types=[*resource.types, InsertExtension, UpdateExtension],
+        config=hasura_config(),
     )
     result = schema.execute_sync("""mutation {
       insert_write_boundaries_one(

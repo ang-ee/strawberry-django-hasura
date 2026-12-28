@@ -52,3 +52,9 @@ def seeded_notes(db):
 
     seed()
     return NoteModel
+
+
+def order_by_input(resource):
+    """The generated ``<res>_order_by`` type, to call the helpers with."""
+    name = f"{resource.name}_order_by"
+    return next(t for t in resource.types if t.__name__ == name)

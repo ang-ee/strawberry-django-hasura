@@ -14,8 +14,8 @@ from decimal import Decimal
 
 import strawberry
 
-from strawberry_django_hasura import hasura_resource
-from tests.demo_schema import Note, NoteWriteBackend, decode_sqid
+from strawberry_django_hasura import hasura_config, hasura_resource
+from tests.demo_schema import Note, NoteWriteBackend
 
 AGG_QUERY = """query($w: notes_bool_exp){
   notes_aggregate(where:$w){
@@ -129,12 +129,13 @@ def test_aggregate_queryset_can_differ_from_nodes_queryset(seeded_notes):
         get_queryset=read_queryset,
         get_aggregate_queryset=aggregate_queryset,
         write_backend=NoteWriteBackend(),
-        id_decode=decode_sqid,
+        id_column="sqid",
     )
     policy_schema = strawberry.Schema(
         query=resource.query,
         mutation=resource.mutation,
         types=resource.types,
+        config=hasura_config(),
     )
 
     result = policy_schema.execute_sync(

@@ -14,6 +14,7 @@ import dataclasses
 from decimal import Decimal
 
 import pytest
+from graphql import GraphQLError
 
 from strawberry_django_hasura.comparisons import (
     BooleanComparison,
@@ -26,12 +27,6 @@ from strawberry_django_hasura.comparisons import (
     StringComparison,
 )
 from strawberry_django_hasura.filtering import _LOOKUPS, comparison_to_q
-
-# Operators that are intentionally SDL-only: accepted on
-# ``String_comparison_exp`` so the stock refine document validates, but absent
-# from the portable default ``_LOOKUPS`` (a project registers them on a backend
-# that supports them).
-_SDL_ONLY = {"iregex", "similar", "nsimilar"}
 
 _COMPARISONS = [
     StringComparison,
@@ -46,31 +41,21 @@ _COMPARISONS = [
 
 
 @pytest.mark.parametrize("cls", _COMPARISONS)
-def test_every_operator_field_is_mapped_or_documented(cls):
-    """No silent drift: each comparison field is mapped in ``_LOOKUPS``, is the
-    ``_is_null`` special case, or is a documented SDL-only operator."""
-    for f in dataclasses.fields(cls):
-        assert (
-            f.name in _LOOKUPS or f.name == "is_null" or f.name in _SDL_ONLY
-        ), f"{cls.__name__}.{f.name} is neither mapped nor documented SDL-only"
+def test_every_operator_field_is_mapped(cls):
+    names = {f.name for f in dataclasses.fields(cls)}
+    assert names <= _LOOKUPS.keys() | {"is_null"}
 
 
-def test_postgres_only_operators_stay_out_of_the_default_lookups():
-    """Portability rule (CLAUDE.md): the regex/similar lookups are not in the
-    shared default map — they are project-supplied per backend."""
-    assert not (_SDL_ONLY & _LOOKUPS.keys())
-
-
-def test_set_but_unmapped_operator_raises_not_silently_drops():
-    """A Postgres-only operator on a backend whose ``_LOOKUPS`` does not map it
-    raises — it must not return an unfiltered ``Q()`` that widens the read."""
-    with pytest.raises(ValueError):
-        comparison_to_q("title", StringComparison(similar="Public%"))
+@pytest.mark.parametrize("pattern", ["(", "^C++", "[a"])
+def test_a_broken_pattern_is_bad_input(pattern):
+    with pytest.raises(GraphQLError) as raised:
+        comparison_to_q("title", StringComparison(iregex=pattern))
+    assert raised.value.extensions == {"code": "BAD_USER_INPUT"}
 
 
 def test_mapped_operator_builds_the_expected_lookup():
     q = comparison_to_q("title", StringComparison(ilike="a"))
-    assert ("title__icontains", "a") in q.children
+    assert ("title__iexact", "a") in q.children
 
 
 def test_ilike_accepts_refine_contains_wildcard_pattern():

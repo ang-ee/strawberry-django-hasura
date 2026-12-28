@@ -10,7 +10,7 @@ import strawberry
 import strawberry_django
 from django.db.models import Value
 
-from strawberry_django_hasura import hasura_resource
+from strawberry_django_hasura import hasura_config, hasura_resource
 from tests.models import ReadBoundaryModel, TagModel
 
 
@@ -43,7 +43,9 @@ def read_schema(**kwargs: Any) -> strawberry.Schema:
         delete=False,
         **kwargs,
     )
-    return strawberry.Schema(query=resource.query, types=resource.types)
+    return strawberry.Schema(
+        query=resource.query, types=resource.types, config=hasura_config()
+    )
 
 
 @pytest.mark.django_db

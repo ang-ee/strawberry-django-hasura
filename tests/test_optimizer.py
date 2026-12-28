@@ -29,7 +29,7 @@ from django.test.utils import CaptureQueriesContext
 from strawberry import auto
 from strawberry_django.optimizer import DjangoOptimizerExtension
 
-from strawberry_django_hasura import hasura_resource
+from strawberry_django_hasura import hasura_config, hasura_resource
 from tests.models import AuthorModel, BookModel, TagModel
 
 
@@ -76,6 +76,7 @@ def _build_schema(*, optimizer: bool = True) -> strawberry.Schema:
         query=resource.query,
         types=resource.types,
         extensions=[DjangoOptimizerExtension] if optimizer else [],
+        config=hasura_config(),
     )
 
 

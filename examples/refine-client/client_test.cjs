@@ -7,7 +7,7 @@
 //  (2) sqid roundtrips through the pk-centric ops (by_pk / pk_columns / _eq)
 //      with ONLY the documented `idType: "String"` provider OPTION — no patch
 //  (3) the aggregate rides refine's custom/gqlQuery path against the SAME
-//      native `NoteAggregate` type the library emits (no backend reshape)
+//      native `notes_aggregate_fields` type the library emits (no backend reshape)
 //
 // CJS: @refinedev/hasura's ESM build mis-imports a lodash path strict Node ESM
 // rejects; `require(...)` is fine, and a real Vite/bundler frontend resolves it.
@@ -101,7 +101,7 @@ const NOTE_FIELDS = ["id", "title", "word_count", "status"];
     check("deleteOne by_pk(id:sqid)", del.data?.id === createdSqid || del.data?.title === "FromRefine", JSON.stringify(del));
 
     // Aggregate — rides refine's custom/gqlQuery path (provider-agnostic).
-    // The document targets the SAME native NoteAggregate type the backend
+    // The document targets the SAME native notes_aggregate_fields type the backend
     // emits with ZERO reshape. Hasura `notes_aggregate { aggregate { count
     // sum{f} avg{f} min{f} max{f} } }`.
     const aggDoc = gql`

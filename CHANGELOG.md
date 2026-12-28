@@ -14,8 +14,7 @@ and this project adheres to
   only the rows `get_queryset` returns. A linked row must be one that the
   `get_queryset` of its type returns; otherwise that field gets a
   `ValidationError`. The saved row is read again for the client's selection,
-  so annotated fields work, and values set in `clean()` are saved. `nested` and `field_id_decode` still need a
-  `write_backend`.
+  so annotated fields work, and values set in `clean()` are saved.
 - `get_queryset` is optional on `hasura_resource`. Without it, the
   `get_queryset` of the node type is used, so one rule covers lists, details
   and links.
@@ -36,6 +35,13 @@ and this project adheres to
 
 ### Changed
 
+- **Breaking:** build every schema with `config=hasura_config()`. Types are no
+  longer renamed one by one, so without it a client sees `orderBy`.
+- **Breaking:** aggregate and group types always start with the resource name.
+  `aggregate_name` is gone.
+- **Breaking:** `_like` and `_ilike` without `%` match the whole text, as in
+  SQL. Before, they matched any part of it. Send `%text%` for that; refine
+  always does.
 - **Breaking:** `insert_<resource>_one` and `update_<resource>_by_pk` are
   nullable, as in Hasura. One refused mutation no longer empties the answer of
   the others in the same request, and the result is `null` when the saved row
@@ -48,6 +54,24 @@ and this project adheres to
   `_in`, `_nin` and `_is_null`. To upgrade, send enum names; text and
   ordering operators such as `_ilike` and `_gt` no longer apply to these
   columns. Columns with plain `choices=` are unchanged.
+
+### Removed
+
+- **Breaking:** `id_decode`, `field_id_decode` and `group_key_encoders`. Use a
+  Django field that converts its own values, such as `SqidsField`, and name it
+  in `id_column`.
+- **Breaking:** `nested=` and `NestedInsert`. Use `lines=`, which also works
+  for updates and without a `write_backend`.
+- **Breaking:** `insert_arguments` and `update_arguments`. Write a mutation with
+  the arguments it needs.
+- **Breaking:** `filter_lookups`. `_iregex`, `_similar` and `_nsimilar` are
+  built in.
+- **Breaking:** the names, types and field lists on `HasuraResource` that
+  described the generated schema, such as `list_root` and `insertable_fields`.
+  Read them from the schema.
+- **Breaking:** the exports `build_aggregate_type`, `make_aggregate_resolver`,
+  `make_aggregate_container`, `order_clauses`, `apply_in_memory`,
+  `where_matches`, `GroupByExpressionProvider` and `SortAliasExpression`.
 
 ## [0.15.0] — 2026-11-06
 

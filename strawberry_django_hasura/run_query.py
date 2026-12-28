@@ -1,40 +1,14 @@
-"""A Hasura resource whose rows come from a ``RowSource``, not a model.
+"""A read-only resource whose rows come from Python, not from a model.
 
-The same list / aggregate(count) / by-pk SDL ``hasura_resource`` emits for a
-model — ``<res>(where, order_by, limit, offset)``,
-``<res>_aggregate { aggregate { count } nodes }``, ``<res>_by_pk(id)`` — but
-the rows come from a caller-supplied :class:`RowSource`, not the ORM. It is
-**read-only** (no insert/update/delete): computed/foreign data is served, not
-written.
-
-This is the non-model sibling of ``resource.py``. The dialect machinery is
-shared via ``inputs`` (the ``<res>_bool_exp`` / ``<res>_order_by`` assembly)
-and ``ordering`` (the ``order_by`` vocabulary). The one thing a model resource
-gets from the Django ORM that this path must own itself is *evaluating the
-dialect over Python objects*: :func:`where_matches` is the in-memory sibling of
-``filtering.where_to_q`` (it interprets the same ``<res>_bool_exp`` into a
-per-row predicate, not a Django ``Q``), and :func:`order_rows` /
-:func:`apply_in_memory` mirror ordering + paging over a list.
-
-A ``groupable`` resource also emits the model path's ``<res>_groups`` /
-``<res>_groups_count`` roots and types. The groupable node columns become the
-aggregate owner's row model (``make_row_model``), so the typed key, spec,
-having and order types come from the same ``AggregateBuilder``; execution
-groups the rows the source returns for ``where`` with
-``compute_row_aggregation``. The grouped field assembly is shared with the
-model path (``grouping.build_groups_fields``).
-
-``RowSource.query`` / ``RowSource.count`` are the **pushdown seam**: the
-default :class:`InMemoryRowSource` evaluates everything in Python (right for
-computed, already-materialised rows), while a source backed by a real transport
-(a foreign daemon, a scoped queryset) implements them to push the predicate
-down to its owner. Row scoping is the source's concern — this builder is
-permission-naive, the same stance as ``resource.py``.
+Clients see the same queries as for a model. A :class:`RowSource` returns the
+rows. :class:`InMemoryRowSource` filters, sorts and pages them in Python; a
+source that reads another system can do that there.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import re
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import Enum
@@ -51,23 +25,19 @@ from strawberry_django_aggregates import AggregateBuilder, make_row_model
 from .comparisons import IDComparison, JSONComparison
 from .connection import capped_limit, validate_pagination
 from .filtering import (
+    LIKE_OPERATORS,
     PORTABLE_LOOKUPS,
+    check_regex,
     hasura_like_matches,
     validate_comparison_operand,
 )
-from .grouping import (
-    GroupField,
-    _RowSourceGroups,
-    build_groups_fields,
-    validate_group_key_encoders,
-)
+from .grouping import GroupField, _RowSourceGroups, build_groups_fields
 from .inputs import (
     ID_WIRE_NAME,
     build_bool_exp,
     build_order_by,
     comparison_for_python_type,
     host_module,
-    pin_snake_wire_names,
 )
 from .ordering import order_clauses
 from .resource import HasuraResource
@@ -78,11 +48,7 @@ from .resource import HasuraResource
 def _ordered(
     op: Callable[[Any, Any], bool],
 ) -> Callable[[Any, Any], bool]:
-    """Wrap an ordering predicate so it never raises mid-filter.
-
-    A NULL row value or an incomparable value/operand pair, such as a naive
-    datetime against a timezone-aware one, excludes the row.
-    """
+    """Leave out a row whose value is null or can't be compared."""
 
     def predicate(value: Any, operand: Any) -> bool:
         if value is None:
@@ -95,13 +61,20 @@ def _ordered(
     return predicate
 
 
+def _like_op(name: str) -> Callable[[Any, Any], bool]:
+    negated = name.startswith("n")
+    return lambda value, operand: (
+        hasura_like_matches(
+            value, operand, case_sensitive=LIKE_OPERATORS[name]
+        )
+        is not negated
+    )
+
+
 # Hasura comparison attr (the python name behind the ``_eq`` wire field) -> a
 # ``(row_value, operand) -> bool`` predicate. Mirrors ``filtering._LOOKUPS`` —
 # the same portable operator set, evaluated in Python instead of compiled to a
-# Django lookup. The Postgres-only ``_iregex`` / ``_similar`` operators are
-# intentionally absent (as in ``_LOOKUPS``); a comparison that sets one raises
-# rather than being silently dropped (a dropped filter would widen a
-# permission-naive read).
+# Django lookup.
 _LOOKUP_OPS: dict[str, Callable[[Any, Any], bool]] = {
     "eq": lambda value, operand: value == operand,
     "neq": lambda value, operand: value != operand,
@@ -115,29 +88,10 @@ _LOOKUP_OPS: dict[str, Callable[[Any, Any], bool]] = {
     # ``col LIKE x`` is unknown for NULL → excluded); the negated family does
     # match NULL (verified: Django's ``filter(~Q(col__contains=x))`` returns
     # NULL rows, the same three-valued logic as ``_neq`` / ``_nin``).
-    "like": lambda value, operand: hasura_like_matches(
-        value,
-        operand,
-        case_sensitive=True,
-    ),
-    "nlike": lambda value, operand: (
-        not hasura_like_matches(
-            value,
-            operand,
-            case_sensitive=True,
-        )
-    ),
-    "ilike": lambda value, operand: hasura_like_matches(
-        value,
-        operand,
-        case_sensitive=False,
-    ),
-    "nilike": lambda value, operand: (
-        not hasura_like_matches(
-            value,
-            operand,
-            case_sensitive=False,
-        )
+    **{name: _like_op(name) for name in LIKE_OPERATORS},
+    "iregex": lambda value, operand: (
+        value is not None
+        and re.search(operand, str(value), re.IGNORECASE) is not None
     ),
     "contains": lambda value, operand: _json_contains(value, operand),
 }
@@ -228,14 +182,15 @@ def _comparison_matches(value: Any, comparison: Any) -> bool | None:
 def _validate_comparison(comparison: Any) -> None:
     """Raise if a field comparison sets an operator the evaluator cannot map.
 
-    Mirrors ``filtering.comparison_to_q``: a Postgres-only ``_iregex`` /
-    ``_similar`` the SDL accepts but this path does not evaluate raises rather
-    than being silently dropped — on a permission-naive read a dropped filter
-    would *widen* the result set.
+    Mirrors ``filtering.comparison_to_q``: an operator this path does not
+    evaluate raises rather than being silently dropped — on a permission-naive
+    read a dropped filter would *widen* the result set.
     """
     for field in dataclasses.fields(comparison):
         operand = getattr(comparison, field.name, UNSET)
         validate_comparison_operand(field.name, operand)
+        if field.name == "iregex" and operand is not UNSET:
+            check_regex(operand)
         if field.name in _LOOKUP_OPS or field.name == "is_null":
             continue
         if operand is not UNSET:
@@ -265,18 +220,6 @@ def _validate_where(where: Any) -> None:
             _validate_where(value)
         else:
             _validate_comparison(value)
-
-
-def where_matches(where: Any, row: Any) -> bool:
-    """Evaluate a Hasura ``<res>_bool_exp`` instance against one row.
-
-    The in-memory sibling of ``filtering.where_to_q``: walks the same
-    ``_and`` / ``_or`` / ``_not`` + per-field comparison shape and returns a
-    boolean. A field's python attr name equals its row attribute (both
-    snake_case), so the value is read with ``getattr``.
-    """
-    _validate_where(where)
-    return _where_result(where, row) is not False
 
 
 def _where_result(where: Any, row: Any) -> bool | None:
@@ -344,14 +287,7 @@ def order_rows(
     *,
     id_field: str | None = None,
 ) -> list[Any]:
-    """Apply a Hasura ``order_by`` list to rows (stable, multi-key).
-
-    ``id_field`` (when given) is appended as the lowest-priority sort key so
-    ``limit`` / ``offset`` paging is deterministic over a source whose row
-    order is not stable across requests — the in-memory analogue of
-    ``connection.paginate``'s ``pk`` tiebreaker. It only breaks ties the
-    caller's ``order_by`` leaves, and is a no-op for rows lacking the field.
-    """
+    """Sort rows. ``id_field`` comes last, so that pages never overlap."""
     clauses = order_clauses(order_by)
     if id_field is not None:
         clauses = [*clauses, F(id_field).asc(nulls_last=True)]
@@ -379,7 +315,7 @@ def apply_in_memory(
     *,
     id_field: str | None = None,
 ) -> list[Any]:
-    """Filter, order, and page a row iterable per the Hasura request."""
+    """Filter, sort and page rows."""
     validate_pagination(limit, offset)
     _validate_where(where)
     matched = [row for row in rows if _where_result(where, row) is not False]
@@ -392,18 +328,11 @@ def apply_in_memory(
 
 
 class RowSource(Protocol):
-    """The caller-supplied seam that satisfies one Hasura request over rows.
+    """Returns the rows of a computed resource.
 
-    ``query`` returns the filtered + ordered + paged page; ``count`` returns
-    the filtered (unpaged) total for ``<res>_aggregate.aggregate.count``. Both
-    receive the parsed ``where`` so a transport-backed source can push the
-    predicate down (e.g. a foreign daemon, a scoped queryset); the default
-    :class:`InMemoryRowSource` evaluates it in Python.
-
-    ``query(..., limit=None)`` MUST return every row matching ``where``: a
-    groupable resource groups exactly those rows, so a source that caps an
-    unlimited page would undercount ``<res>_groups`` and
-    ``<res>_groups_count``.
+    ``query`` filters, sorts and pages them; ``count`` counts all that match.
+    With ``limit=None`` it must return every matching row, because groups are
+    made from them.
     """
 
     def query(
@@ -420,16 +349,9 @@ class RowSource(Protocol):
 
 
 class InMemoryRowSource:
-    """A :class:`RowSource` over rows materialised in Python per request.
+    """A :class:`RowSource` over the rows ``get_rows(info)`` returns.
 
-    ``get_rows(info)`` returns the full row iterable (e.g. computed schema
-    introspection); the source then filters / orders / pages / counts it with
-    the in-memory dialect evaluator. Right for already-materialised, bounded
-    data — there is no transport to push the predicate down to.
-
-    Each query/count call obtains freshly scoped rows. Context objects can
-    outlive a GraphQL operation, so this source never caches rows on context.
-    A consumer may memoise inside an explicitly operation-scoped get_rows.
+    It calls ``get_rows`` for every list and count, and keeps nothing.
     """
 
     def __init__(
@@ -439,8 +361,6 @@ class InMemoryRowSource:
         id_field: str = ID_WIRE_NAME,
     ):
         self._get_rows = get_rows
-        # The stable paging tiebreaker (mirrors the queryset path's ``pk``).
-        # Match the resource's ``id_field`` when it is not the default ``id``.
         self._id_field = id_field
 
     def _rows(self, info: strawberry.Info) -> list[Any]:
@@ -478,15 +398,7 @@ class InMemoryRowSource:
 
 
 def _node_field_types(node: type) -> dict[str, Any]:
-    """Map each node field's python attr name to its strawberry field type.
-
-    Keyed by ``python_name`` — the attribute ``where_matches`` / ``order_rows``
-    read off a row with ``getattr``, and the name a ``filterable`` /
-    ``sortable`` / ``groupable`` column refers to — not the wire name. A node
-    field with an explicit camelCase ``strawberry.field(name=...)`` would
-    otherwise be filtered/sorted against the (absent) wire attribute, matching
-    nothing.
-    """
+    """The type of each field, by its Python name."""
     definition = get_object_definition(node)
     if definition is None:
         raise TypeError(f"{node!r} is not a strawberry type")
@@ -494,7 +406,7 @@ def _node_field_types(node: type) -> dict[str, Any]:
 
 
 def _node_field_python_types(node: type) -> dict[str, Any]:
-    """Map each node field's python attr name to the scalar it carries."""
+    """The scalar of each field, by its Python name."""
     return {
         name: _python_type_of(field_type)
         for name, field_type in _node_field_types(node).items()
@@ -502,13 +414,7 @@ def _node_field_python_types(node: type) -> dict[str, Any]:
 
 
 def _group_column_type(field_type: Any) -> Any:
-    """The python column type a groupable node field declares.
-
-    Unlike :func:`_python_type_of`, an enum keeps its python ``Enum`` class so
-    the group key is the aggregate owner's typed enum (as a model ``choices``
-    column is). A list is refused here; other unsupported types are refused
-    by the row model.
-    """
+    """The column type to group by. An enum stays an enum; a list raises."""
     if isinstance(field_type, StrawberryOptional):
         field_type = field_type.of_type
     if isinstance(field_type, StrawberryList):
@@ -524,11 +430,7 @@ def _group_row_model(
     field_types: Mapping[str, Any],
     groupable: Sequence[str],
 ) -> Any:
-    """Declare the groupable node columns as the aggregate owner's row model.
-
-    Unsupported column types (lists, JSON, ``ID``, nested objects) fail at
-    construction, naming the resource.
-    """
+    """Describe the columns to group by as a model without a table."""
     columns: dict[str, Any] = {}
     for column in groupable:
         try:
@@ -548,14 +450,7 @@ def _group_row_model(
 
 
 def _python_type_of(field_type: Any) -> Any:
-    """The python scalar a strawberry field type carries (for comparison).
-
-    Unwraps Optional/List, then defers the scalar -> comparison mapping to the
-    shared ``inputs.comparison_for_python_type`` owner (which maps
-    str/int/float/Decimal/bool/datetime/date/uuid/JSON and raises on the
-    genuinely unmappable — the library's fail-fast stance). The one exception
-    the model path does not need: a GraphQL enum filters as its string value.
-    """
+    """The scalar to filter by. An enum is filtered by its text value."""
     while hasattr(field_type, "of_type"):
         field_type = field_type.of_type
     if isinstance(field_type, StrawberryEnumDefinition) or hasattr(
@@ -571,16 +466,11 @@ def _python_type_of(field_type: Any) -> Any:
 
 
 def _count_aggregate_type(name: str) -> type:
-    """Build the minimal ``<Resource>Aggregate { count: Int! }`` row payload.
-
-    Unlike the model path's free ``<Model>Aggregate`` (the SQL aggregate
-    compiler), a computed resource only needs the row total for pagination, so
-    its aggregate is count-only.
-    """
+    """Build the aggregate type: computed rows only have a ``count``."""
     aggregate = type(
         f"{name}__aggregate", (), {"__annotations__": {"count": int}}
     )
-    return strawberry.type(aggregate, name=f"{name}Aggregate")
+    return strawberry.type(aggregate, name=f"{name}_aggregate_fields")
 
 
 def _aggregate_container(
@@ -590,13 +480,7 @@ def _aggregate_container(
     count_type: type,
     max_rows: int | None,
 ) -> type:
-    """Build the ``<res>_aggregate { aggregate, nodes }`` container.
-
-    Deliberately mirrors ``connection.make_aggregate_container`` for the
-    count-only / non-queryset path: that owner's ``filtered_queryset`` /
-    ``aggregate_resolver`` seam is queryset-shaped, so here the source's
-    ``count`` / ``query`` fill the same ``{ aggregate, nodes }`` shell.
-    """
+    """Build ``<res>_aggregate``, as ``connection`` does for a queryset."""
 
     def resolve_aggregate(self: Any, info: strawberry.Info) -> Any:
         return count_type(count=source.count(info, where=self.where))
@@ -636,50 +520,21 @@ def hasura_run_query_resource(
     source: RowSource,
     id_field: str = ID_WIRE_NAME,
     max_rows: int | None = None,
-    aggregate_name: str | None = None,
     groupable: Sequence[str] | None = None,
     max_groups: int | None = None,
-    group_key_encoders: Mapping[str, Callable[[Any], Any]] | None = None,
     group_fields: Mapping[str, GroupField] | None = None,
 ) -> HasuraResource:
-    """Assemble a read-only Hasura resource over a :class:`RowSource`.
+    """Build a read-only resource whose rows come from ``source``.
 
-    ``node`` is the strawberry row type (the comparison/order scalar of each
-    column is read from its field types); ``name`` is the resource stem (the
-    plural Hasura name). ``filterable`` / ``sortable`` are the
-    ``<res>_bool_exp`` / ``<res>_order_by`` column allowlists. ``source``
-    reads, filters, orders, pages and counts the rows (the pushdown seam).
-    ``id_field`` is the node field ``<res>_by_pk`` matches (its comparison is
-    the String-typed ``ID`` surface). ``max_rows`` optionally caps list and
-    aggregate nodes responses, including requests that omit ``limit``;
-    aggregate counts remain exact and unpaginated. ``aggregate_name``
-    overrides the resource-based aggregate type prefix; use it to retain
-    a previously published node-based type name.
-
-    ``groupable`` enables the same ``<res>_groups`` / ``<res>_groups_count``
-    roots and types as ``hasura_resource(groupable=...)``. Each entry must be
-    a node field holding a str, int, float, Decimal, bool, date, datetime,
-    time, UUID or enum value (a date/datetime column also accepts
-    granularity). Grouping runs in memory over the rows ``source.query``
-    returns for the request's ``where`` (unpaged; ``max_rows`` does not
-    apply), via the aggregate owner's ``compute_row_aggregation``; the group
-    ``aggregate`` is this resource's count-only aggregate type. ``max_groups``
-    caps the grouped row page, ``group_key_encoders`` maps groupable
-    columns to output codecs and ``group_fields`` declares extra group
-    fields filled per page, as on the model path. A groupable resource
-    needs a ready Django app registry, and exposes its row model as
-    ``HasuraResource.row_model``.
-
-    Returns a :class:`HasuraResource` with an empty mutation holder (read-only)
-    whose ``query`` / ``types`` drop into a schema alongside model resources.
+    ``node`` is the type of a row, and gives each column its type. The other
+    arguments work as for ``hasura_resource``. ``id_field`` is the field
+    ``<name>_by_pk`` reads and must be in ``filterable``. Grouping reads all
+    matching rows, and its ``aggregate`` only has ``count``.
     """
     res = name
     capped_limit(None, max_rows)
     capped_limit(None, max_groups)
     groupable = list(groupable or [])
-    active_encoders = validate_group_key_encoders(
-        groupable, group_key_encoders
-    )
     module = host_module(res)
     node_types = _node_field_types(node)
     field_types = _node_field_python_types(node)
@@ -694,10 +549,7 @@ def hasura_run_query_resource(
             f"field(s) {missing!r}"
         )
     if id_field not in filterable:
-        # ``by_pk`` resolves through an ``id _eq`` ``<res>_bool_exp`` so a
-        # transport source pushes the lookup down; that requires ``id_field``
-        # to be a generated comparison column. (The Hasura dialect filters by
-        # id anyway — ``<res>_bool_exp.id`` always exists.)
+        # ``<res>_by_pk`` filters by it.
         raise TypeError(
             f"hasura_run_query_resource({name!r}) id_field {id_field!r} must "
             f"be listed in filterable {list(filterable)!r}"
@@ -705,33 +557,27 @@ def hasura_run_query_resource(
     bool_exp = build_bool_exp(
         res,
         {
-            col: comparison_for_python_type(
-                field_types[col], public_id=col == id_field
+            col: (
+                IDComparison
+                if col == id_field
+                else comparison_for_python_type(field_types[col])
             )
             for col in filterable
         },
         module,
     )
     order_by_input = build_order_by(res, list(sortable), module)
-    aggregate_prefix = aggregate_name or res
-    count_type = _count_aggregate_type(aggregate_prefix)
+    count_type = _count_aggregate_type(res)
     container = _aggregate_container(res, node, source, count_type, max_rows)
 
-    # --- optional grouped surface (shared assembly with the model path) -----
-    # The builder supplies the typed key / spec / having / order types and the
-    # translators; ``count_type`` stays the one aggregate type this resource
-    # exposes, as the free aggregate is on the model path.
     groups_field: Any = None
     groups_count_field: Any = None
     groups_types: list[type] = []
-    row_model: Any = None
     if groupable:
-        row_model = _group_row_model(
-            res, aggregate_prefix, node_types, groupable
-        )
+        row_model = _group_row_model(res, res, node_types, groupable)
         group_builder = AggregateBuilder(
             model=row_model,
-            name_prefix=aggregate_prefix,
+            name_prefix=res,
             aggregate_fields=[],
             group_by_fields=groupable,
         )
@@ -749,7 +595,6 @@ def hasura_run_query_resource(
             filter_type=bool_exp,
             executor=_RowSourceGroups(rows=group_rows, row_model=row_model),
             max_groups=max_groups,
-            group_key_encoders=active_encoders,
             group_fields=group_fields,
             order_by_type=order_by_input,
         )
@@ -794,11 +639,6 @@ def hasura_run_query_resource(
     }
 
     def resolve_by_pk(self: Any, info: strawberry.Info, id: str) -> Any | None:
-        # Push an ``id _eq`` predicate through the source (a transport source
-        # turns it into an indexed lookup; the in-memory source filters it) and
-        # bound to one row — instead of pulling the whole dataset and scanning.
-        # Routing through the same ``<res>_bool_exp`` keeps ``by_pk`` and the
-        # list's ``id { _eq }`` filter byte-for-byte consistent.
         where = bool_exp(**{id_field: IDComparison(eq=id)})
         rows = source.query(
             info, where=where, order_by=None, limit=1, offset=None
@@ -812,56 +652,24 @@ def hasura_run_query_resource(
         "return": node | None,
     }
 
-    list_root = res
-    aggregate_root = f"{res}_aggregate"
-    detail_root = f"{res}_by_pk"
-    groups_root = f"{res}_groups" if groups_field is not None else None
-    groups_count_root = (
-        f"{res}_groups_count" if groups_count_field is not None else None
-    )
     query_fields = {
-        list_root: strawberry.field(resolver=resolve_list, name=list_root),
-        aggregate_root: strawberry.field(
-            resolver=resolve_aggregate, name=aggregate_root
+        res: strawberry.field(resolver=resolve_list, name=res),
+        f"{res}_aggregate": strawberry.field(
+            resolver=resolve_aggregate, name=f"{res}_aggregate"
         ),
-        detail_root: strawberry.field(
-            resolver=resolve_by_pk, name=detail_root
+        f"{res}_by_pk": strawberry.field(
+            resolver=resolve_by_pk, name=f"{res}_by_pk"
         ),
     }
-    if groups_root is not None and groups_count_root is not None:
-        query_fields[groups_root] = groups_field
-        query_fields[groups_count_root] = groups_count_field
+    if groupable:
+        query_fields[f"{res}_groups"] = groups_field
+        query_fields[f"{res}_groups_count"] = groups_count_field
     query = strawberry.type(type(f"{res}__query", (), query_fields))
-    pin_snake_wire_names(query)
-    # Read-only: an empty mutation holder keeps the bundle shape uniform with
-    # the model path's all-ops-disabled resource (it merges to nothing; an
-    # addon serving the resource read-only simply does not register it).
     mutation = strawberry.type(type(f"{res}__mutation", (), {}))
-    group_types: list[type | None] = (
-        list(groups_types) if groups_types else [None] * 5
-    )
-    group_type, group_key_type, group_by_spec_type, having_type, order_type = (
-        group_types
-    )
     return HasuraResource(
         query=query,
         mutation=mutation,
         types=[container, count_type, bool_exp, order_by_input, *groups_types],
         name=res,
         node_type=node,
-        filter_type=bool_exp,
-        order_by_type=order_by_input,
-        aggregate_container_type=container,
-        aggregate_type=count_type,
-        group_type=group_type,
-        group_key_type=group_key_type,
-        group_by_spec_type=group_by_spec_type,
-        group_order_type=order_type,
-        having_type=having_type,
-        list_root=list_root,
-        aggregate_root=aggregate_root,
-        detail_root=detail_root,
-        groups_root=groups_root,
-        groups_count_root=groups_count_root,
-        row_model=row_model,
     )

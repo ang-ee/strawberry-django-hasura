@@ -14,10 +14,24 @@ from __future__ import annotations
 
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models.lookups import In
 from django_choices_field import IntegerChoicesField, TextChoicesField
+from django_sqids import SqidsField
+
+
+@SqidsField.register_lookup
+class KnownIds(In):
+    """The lookup the README recommends for Django 6.1."""
+
+    def get_prep_lookup(self):
+        ids = super().get_prep_lookup()
+        if not self.rhs_is_direct_value():
+            return ids
+        return [id for id in ids if id is not None]
 
 
 class NoteModel(models.Model):
+    sqid = SqidsField(real_field_name="id", prefix="sq")
     title = models.CharField(max_length=200)
     word_count = models.IntegerField(default=0)
     is_starred = models.BooleanField(default=False)
@@ -54,6 +68,7 @@ class TaskModel(models.Model):
 
 
 class AuthorModel(models.Model):
+    sqid = SqidsField(real_field_name="id", prefix="author-")
     name = models.CharField(max_length=200)
 
     class Meta:
@@ -68,6 +83,7 @@ class TagModel(models.Model):
 
 
 class BookModel(models.Model):
+    sqid = SqidsField(real_field_name="id", prefix="book-")
     title = models.CharField(max_length=200)
     author = models.ForeignKey(AuthorModel, on_delete=models.CASCADE)
     tags = models.ManyToManyField(TagModel, blank=True)
@@ -78,13 +94,7 @@ class BookModel(models.Model):
 
 
 class ChapterModel(models.Model):
-    """A to-many child of ``BookModel`` — the nested-insert array relation.
-
-    ``related_name="chapters"`` is the parent's reverse accessor a
-    :class:`~strawberry_django_hasura.NestedInsert` declares; ``title`` has a
-    ``max_length`` short enough for a test to force a child validation failure
-    and prove the whole nested insert rolls back.
-    """
+    """Belongs to a book, which can be saved with its chapters."""
 
     book = models.ForeignKey(
         BookModel, on_delete=models.CASCADE, related_name="chapters"

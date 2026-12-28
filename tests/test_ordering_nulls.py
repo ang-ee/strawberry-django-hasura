@@ -12,9 +12,11 @@ from strawberry_django_hasura import (
     OrderBy,
     SortAlias,
     apply_ordering,
+    hasura_config,
     hasura_resource,
-    order_clauses,
 )
+from strawberry_django_hasura.ordering import order_clauses
+from tests.conftest import order_by_input
 from tests.models import AuthorModel, AuthorProfileModel, ReadBoundaryModel
 from tests.test_read_boundaries import ReadBoundaryNode
 
@@ -83,7 +85,9 @@ def _row_schema(*, alias: str | None = None) -> strawberry.Schema:
         update=False,
         delete=False,
     )
-    return strawberry.Schema(query=resource.query, types=resource.types)
+    return strawberry.Schema(
+        query=resource.query, types=resource.types, config=hasura_config()
+    )
 
 
 @pytest.mark.parametrize("member,expected", MEMBERS)
@@ -122,7 +126,9 @@ def test_nullable_to_one_path_on_each_backend(member, expected):
         update=False,
         delete=False,
     )
-    schema = strawberry.Schema(query=resource.query, types=resource.types)
+    schema = strawberry.Schema(
+        query=resource.query, types=resource.types, config=hasura_config()
+    )
     result = schema.execute_sync(
         "{ profiles(order_by: [{author__name: " + member + "}]) { label } }"
     )
@@ -158,7 +164,7 @@ def test_public_clauses_expose_selected_columns_and_placement(member):
         delete=False,
     )
     clauses = order_clauses(
-        [resource.order_by_type(id=OrderBy(member))], id_column="code"
+        [order_by_input(resource)(id=OrderBy(member))], id_column="code"
     )
     assert len(clauses) == 1
     assert isinstance(clauses[0].expression, F)
@@ -190,7 +196,9 @@ def test_wire_list_order_and_pk_tie_breaker(nullable_rows):
         update=False,
         delete=False,
     )
-    schema = strawberry.Schema(query=resource.query, types=resource.types)
+    schema = strawberry.Schema(
+        query=resource.query, types=resource.types, config=hasura_config()
+    )
     result = schema.execute_sync(
         "{ sequence_rows(order_by: ["
         "{optional_title: asc_nulls_last}, {score: desc}]) { id } }"
@@ -206,7 +214,7 @@ def test_wire_list_order_and_pk_tie_breaker(nullable_rows):
     qs = ReadBoundaryModel.objects.all()
     selected = apply_ordering(
         qs,
-        [resource.order_by_type(id=OrderBy.desc, score=OrderBy.asc)],
+        [order_by_input(resource)(id=OrderBy.desc, score=OrderBy.asc)],
         id_column="code",
     )
     assert len(selected.query.order_by) == 2  # no duplicate PK
@@ -215,7 +223,7 @@ def test_wire_list_order_and_pk_tie_breaker(nullable_rows):
         "score",
     ]
     tied = apply_ordering(
-        qs, [resource.order_by_type(optional_title=OrderBy.asc)]
+        qs, [order_by_input(resource)(optional_title=OrderBy.asc)]
     )
     assert [part.expression.name for part in tied.query.order_by] == [
         "optional_title",

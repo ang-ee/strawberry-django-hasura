@@ -82,5 +82,7 @@ def test_counts_only_rows_in_scope(book):
 
 
 def test_needs_the_delete_operation():
-    assert build().delete_preview_root == "books_delete_preview"
-    assert build(delete=False).delete_preview_root is None
+    sdl = strawberry.Schema(
+        query=build(delete=False).query, config=hasura_config()
+    ).as_str()
+    assert "delete_preview" not in sdl

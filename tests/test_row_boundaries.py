@@ -11,13 +11,15 @@ from typing import Any
 
 import pytest
 import strawberry
+from graphql import GraphQLError
 from strawberry.scalars import JSON
 
 from strawberry_django_hasura import (
     InMemoryRowSource,
-    apply_in_memory,
+    hasura_config,
     hasura_run_query_resource,
 )
+from strawberry_django_hasura.run_query import apply_in_memory
 
 
 @strawberry.enum
@@ -55,7 +57,9 @@ def row_schema(rows: list[BoundaryRow], **kwargs: Any) -> strawberry.Schema:
         source=kwargs.pop("source", InMemoryRowSource(lambda info: rows)),
         **kwargs,
     )
-    return strawberry.Schema(query=resource.query, types=resource.types)
+    return strawberry.Schema(
+        query=resource.query, types=resource.types, config=hasura_config()
+    )
 
 
 @pytest.mark.parametrize("object_context", [False, True])
@@ -127,7 +131,9 @@ def test_uuid_field_matches_string_equality_and_membership_operands():
         sortable=["token"],
         source=InMemoryRowSource(lambda info: rows),
     )
-    schema = strawberry.Schema(query=resource.query, types=resource.types)
+    schema = strawberry.Schema(
+        query=resource.query, types=resource.types, config=hasura_config()
+    )
     result = schema.execute_sync(
         """query($token: String!) {
           exact: uuid_rows(where: {token: {_eq: $token}}) { id }
@@ -277,14 +283,10 @@ def test_negative_paging_rejected_before_calling_a_delegated_source(
     )
     assert result.errors is not None
     assert "greater than or equal to zero" in result.errors[0].message
-    with pytest.raises(ValueError, match="greater than or equal to zero"):
+    with pytest.raises(GraphQLError, match="greater than or equal to zero"):
         apply_in_memory([], None, None, limit, offset)
 
 
-def test_invalid_cap_fails_at_construction_and_legacy_name_is_available():
+def test_invalid_cap_fails_at_construction():
     with pytest.raises(ValueError, match="greater than or equal to zero"):
         row_schema([], max_rows=-1)
-    assert (
-        "type BoundaryAggregate"
-        in row_schema([], aggregate_name="Boundary").as_str()
-    )

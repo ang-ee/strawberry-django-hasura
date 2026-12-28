@@ -22,7 +22,7 @@ only translates the Hasura vocabulary onto it. The wire convention is
 | Filtering | `comparisons.py`, `filtering.py` | Django ORM (`Q`) | `<resource>_bool_exp` + `<scalar>_comparison_exp` (`_eq`/`_neq`/`_ilike`/`_in`/`_and`/`_or`/`_not`/…) → a `Q` |
 | Ordering | `ordering.py` | Django `.order_by()` | `[<resource>_order_by!]` (per-field `order_by` enum) → ordering clauses |
 | Pagination | `connection.py` | queryset slicing | bare `limit` / `offset` args → a queryset slice |
-| Aggregation | `aggregation.py` | `strawberry-django-aggregates` (`AggregateBuilder` + `compute_aggregation` + `shape_aggregate_row`) | the **free** `<resource>_aggregate { aggregate, nodes }` — `aggregate` IS the native `<Model>Aggregate` type, zero reshape |
+| Aggregation | `aggregation.py` | `strawberry-django-aggregates` (`AggregateBuilder` + `compute_aggregation` + `shape_aggregate_row`) | the **free** `<resource>_aggregate { aggregate, nodes }` — `aggregate` IS the native `<resource>_aggregate_fields` type, zero reshape |
 | Grouping | `grouping.py` | `strawberry-django-aggregates` public grouped translators, shapers, `count_groups`, and (row sources) `compute_row_aggregation` | preview `<resource>_groups` rows plus exact, unpaginated `<resource>_groups_count` cardinality |
 | Mutations | `mutations.py` | the Django model | the `insert_<r>_one` / `update_<r>_by_pk` / `delete_<r>_by_pk` envelope → model kwargs |
 
@@ -34,29 +34,20 @@ the list total rides `aggregate.count`). `__init__.py` re-exports the public API
 
 `resource.py` is the one-call **builder** on top of the surfaces:
 `hasura_resource(node, *, model, name, filterable, sortable, aggregatable,
-get_queryset, write_backend, id_decode)` assembles the whole resource (the
-inputs, the query/mutation roots, and the free aggregate) by composing the
-primitives above — it owns only *composition + naming*. It derives the
-comparison/order scalar of each column from the **Django field** and the
-`insert`/`_set` writable columns from the model's editable, non-pk, non-auto
-fields; row scoping (`get_queryset`), authorized writes (`write_backend`, a
-`Protocol`; strawberry-django saves when it is omitted), root-argument semantics (`insert_arguments` / `update_arguments`
-handled by the backend), and the sqid⇄pk boundary (`id_decode`) stay
-caller-supplied (no rebac/Angee imports leak in). Crucially it **pins the
-snake_case wire names itself** — per root field, argument, generated input field, and
-`<Model>Aggregate` field name — so the resource is correct on a stock
-*camelCase* consuming schema (e.g. Angee) with no schema-wide `hasura_config()`.
+get_queryset, write_backend)` assembles the whole resource by composing the
+primitives above. It owns only *composition + naming*. The type of each column
+comes from the **Django field**, and so do the fields a client may set. Row
+scoping (`get_queryset`) and saving (`write_backend`; strawberry-django saves
+when it is omitted) stay with the caller. Ids are converted by the Django field
+that `id_column` names, never here.
 The generated `<res>_bool_exp` references itself (`_and`/`_or`/`_not`), so the
 generated types are hosted in a per-resource synthetic module for forward-ref
 resolution at schema build.
 
 Each construction gets its own synthetic module so independent schemas can
-reuse resource names without rebinding their recursive inputs. Native aggregate
-and grouping type prefixes default to the exact resource stem; `aggregate_name`
-can select a legacy prefix that must be unique in the consuming schema.
-Only generated types are snake-pinned. Caller-owned output nodes keep their
-declared names; explicitly name their snake_case fields or use
-`hasura_config()` at schema level.
+reuse resource names without rebinding their recursive inputs. Aggregate and
+group types start with the resource name. Every schema with a resource is built
+with `config=hasura_config()`; types are not renamed one by one.
 
 ORM resolvers compose `strawberry_django.resolvers.django_resolver` for sync and
 async safety. Lists, details and aggregate nodes compose the active optimizer extension
@@ -70,22 +61,16 @@ rows on potentially multi-operation contexts.
 
 ## The aggregate is FREE — wire, don't reshape
 
-This is the headline of the Hasura dialect. The native `<Model>Aggregate` type
+This is the headline of the Hasura dialect. The native `<resource>_aggregate_fields` type
 that `strawberry-django-aggregates`' `AggregateBuilder` emits — `{ count: Int!,
 sum { <field> }, avg { <field> }, min { <field> }, max { <field> }, … }` — *is*
 Hasura's `aggregate { … }`. So `aggregation.py` carries **no flat→nested reshape
 layer**:
 
-- `build_aggregate_type(model)` returns `AggregateBuilder(...).build()
-  .aggregate_type` — the library's own type, unchanged.
+- `AggregateBuilder(...).build().aggregate_type` is the type, unchanged.
 - `make_aggregate_resolver` composes the two *public* primitives —
   `compute_aggregation` (runs the one query) + `shape_aggregate_row` (fills the
   type) — deriving the requested `(op, field)` pairs from the GraphQL selection.
-
-Contrast the nestjs path, whose `aggregation.py` needed ~300 LOC
-(`build_aggregate_types` + `make_aggregate_resolver` + `_row_to_response`) to
-fold flat composite-key rows into a `NoteAggregateResponse { groupBy, count{},
-sum{} }` envelope. The Hasura shape eliminates that whole file's worth of glue.
 
 ## The ownership rule — compose, never fork
 
@@ -110,10 +95,10 @@ compose the result. Never work around it here.
    `comparisons.py` (with the Hasura wire name via `strawberry.field(name="_x")`)
    and one row in `filtering._LOOKUPS` mapping it to a Django lookup suffix.
    `comparison_to_q` reads it by `getattr`, so the addition is declarative. Keep
-   `_LOOKUPS` portable — Postgres-only operators (`_iregex`, `_similar`) belong
-   in a resource's filter_lookups map, not the shared default.
+   `_LOOKUPS` portable, and add the operator to `run_query` too: an import-time
+   check compares them.
 3. **New aggregate measure** → it is already free if the op exists on the native
-   `<Model>Aggregate` (it does for `count`/`sum`/`avg`/`min`/`max`/`stddev`/…).
+   `<resource>_aggregate_fields` (it does for `count`/`sum`/`avg`/`min`/`max`/`stddev`/…).
    If an op is missing, add it to `strawberry-django-aggregates`, not here.
 4. **Keep callers thin.** Resolvers (in the consumer's schema) declare intent and
    dispatch to these helpers; they don't accumulate filter/sort/persistence
@@ -132,9 +117,8 @@ compose the result. Never work around it here.
   `uuid | Int | String | Numeric` (default **`uuid`**). A sqid (or any opaque
   string id) project MUST build the provider with
   `dataProvider(client, { idType: "String" })` — an `ID` arg would reject the
-  `String!` variable. Decoding the sqid to the pk is the consumer's concern: pass
-  an `id_decode` hook to `where_to_q` and decode at the resolver boundary. This
-  adapter never inspects a value to guess whether it is a sqid.
+  `String!` variable. The Django field that `id_column` names converts the value.
+  This adapter never inspects it.
 - **Build the aggregate type AFTER `django.setup()`.** `AggregateBuilder.build()`
   introspects the model's relation tree (`model._meta.get_fields()`), which is
   only ready once the app registry is fully populated. Build it in your schema
@@ -149,7 +133,7 @@ compose the result. Never work around it here.
 - **Reads must pass an already-scoped queryset.** This library is
   permission-naive (same stance as `strawberry-django-aggregates`): it trusts the
   queryset it is handed. Apply row-level (REBAC / `accessible_by` /
-  `filter(owner=...)`) scoping in your `base_qs()` before the adapter filters,
+  `filter(owner=...)`) scoping in your `get_queryset` before the adapter filters,
   orders, paginates, or aggregates over it. Never add an `actor`/`user`
   parameter to these helpers.
 - **`_set` is a leading-underscore wire name.** Hasura's update mutation takes

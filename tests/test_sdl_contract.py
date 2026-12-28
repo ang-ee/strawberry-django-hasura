@@ -18,60 +18,11 @@ from strawberry import auto
 from strawberry_django_hasura import (
     FilterablePathError,
     InMemoryRowSource,
+    hasura_config,
     hasura_resource,
     hasura_run_query_resource,
 )
 from tests.models import AuthorModel, BookModel, ChapterModel
-from tests.test_write_boundaries import ArgumentWriteBackend, _resource
-
-
-def test_declared_mutation_arguments_are_optional_root_only_and_snake_case():
-    baseline = _resource(ArgumentWriteBackend(), delete=True)
-    baseline_schema = strawberry.Schema(
-        query=baseline.query,
-        mutation=baseline.mutation,
-        types=baseline.types,
-    )
-    baseline_sdl = baseline_schema.as_str()
-    resource = _resource(
-        ArgumentWriteBackend(),
-        delete=True,
-        insert_arguments={"client_creation_key": str},
-        update_arguments={"expected_revision": int},
-    )
-    sdl = strawberry.Schema(
-        query=resource.query,
-        mutation=resource.mutation,
-        types=resource.types,
-    ).as_str()
-    insert_marker = (
-        "insert_write_boundaries_one("
-        "object: write_boundaries_insert_input!, "
-        "client_creation_key: String = null): WriteBoundaryNode"
-    )
-    update_marker = (
-        "update_write_boundaries_by_pk("
-        "pk_columns: write_boundaries_pk_columns_input!, "
-        "_set: write_boundaries_set_input!, "
-        "expected_revision: Int = null): WriteBoundaryNode"
-    )
-    assert insert_marker in sdl
-    assert update_marker in sdl
-    assert (
-        "delete_write_boundaries_by_pk(id: String!): WriteBoundaryNode" in sdl
-    )
-    assert sdl.count("client_creation_key") == 1
-    assert sdl.count("expected_revision") == 1
-    assert "clientCreationKey" not in sdl
-    assert "expectedRevision" not in sdl
-
-    assert baseline_schema.as_str() == baseline_sdl
-    assert (
-        sdl.replace(", client_creation_key: String = null", "").replace(
-            ", expected_revision: Int = null", ""
-        )
-        == baseline_sdl
-    )
 
 
 def test_temporal_comparisons_and_resource_aggregate_prefix():
@@ -88,7 +39,11 @@ def test_temporal_comparisons_and_resource_aggregate_prefix():
         sortable=["id"],
         source=InMemoryRowSource(lambda info: []),
     )
-    sdl = str(strawberry.Schema(query=resource.query, types=resource.types))
+    sdl = str(
+        strawberry.Schema(
+            query=resource.query, types=resource.types, config=hasura_config()
+        )
+    )
     for marker in (
         "date: Date_comparison_exp",
         "time: Time_comparison_exp",
@@ -96,7 +51,7 @@ def test_temporal_comparisons_and_resource_aggregate_prefix():
         "input Time_comparison_exp {",
         "_eq: Date",
         "_eq: Time",
-        "aggregate: temporal_rowsAggregate!",
+        "aggregate: temporal_rows_aggregate_fields!",
     ):
         assert marker in sdl
 
@@ -147,15 +102,15 @@ AGGREGATE_MARKERS = [
     "notes_aggregate(where: notes_bool_exp",
     "): notes_aggregate!",
     "type notes_aggregate {",
-    "aggregate: NoteAggregate!",
+    "aggregate: notes_aggregate_fields!",
     "nodes: [Note!]!",
-    "type NoteAggregate {",
+    "type notes_aggregate_fields {",
     "count: Int!",
-    "sum: NoteSumFields",
-    "avg: NoteAvgFields",
-    "min: NoteMinFields",
-    "max: NoteMaxFields",
-    "type NoteSumFields {",
+    "sum: notes_sum_fields",
+    "avg: notes_avg_fields",
+    "min: notes_min_fields",
+    "max: notes_max_fields",
+    "type notes_sum_fields {",
     "word_count: BigInt",  # SUM over an IntegerField widens to BigInt
     "price: Decimal",  # SUM over a DecimalField stays exact Decimal, not Float
 ]
@@ -175,19 +130,20 @@ DECIMAL_MARKERS = [
 # `<res>_group` pairs the typed `<Model>GroupKey` with the FREE
 # `<Model>Aggregate` (no reshape); emitted because the demo uses `groupable`.
 GROUPING_MARKERS = [
-    "notes_groups(group_by: [NoteGroupBySpec!]!",
-    "notes_groups_count(group_by: [NoteGroupBySpec!]!,"
-    " where: notes_bool_exp = null, having: NoteHaving = null): Int!",
+    "notes_groups(group_by: [notes_group_by!]!",
+    "notes_groups_count(group_by: [notes_group_by!]!,"
+    " where: notes_bool_exp = null, having: notes_having = null): Int!",
     "): [notes_group!]!",
     "type notes_group {",
-    "key: NoteGroupKey!",
-    "aggregate: NoteAggregate!",  # the SAME free aggregate — no reshape
-    "input NoteGroupBySpec {",
-    "input NoteHaving {",
-    "count_gt: Int",  # snake_case having operator (not camelCased)
-    "type NoteGroupKey {",
+    "key: notes_group_key!",
+    "aggregate: notes_aggregate_fields!",  # the SAME free aggregate
+    "input notes_group_by {",
+    "input notes_having {",
+    "count: Int_comparison_exp",
+    "word_count: BigInt_comparison_exp",
+    "type notes_group_key {",
     "updated_at_month_range: BucketRange",  # TIME bucket-range sibling
-    "enum NoteGroupableField {",
+    "enum notes_groupable_field {",
 ]
 
 
@@ -231,24 +187,26 @@ def test_decimal_column_does_not_degrade_to_float(schema):
     only the exact-valued ops are asserted.)"""
     sdl = schema.as_str()
     # The comparison input is exact Decimal, never Float.
-    assert "price: Float_comparison_exp" not in sdl
+    where = re.search(r"input notes_bool_exp \{[^}]*\}", sdl)
+    assert where is not None
+    assert "price: Float_comparison_exp" not in where[0]
     assert "price: Decimal_comparison_exp" in sdl
     # The exact-valued aggregate measures keep the column's Decimal scalar.
-    for block in ("Sum", "Avg", "Min", "Max"):
-        match = re.search(rf"type Note{block}Fields \{{[^}}]*\}}", sdl)
-        assert match is not None, f"Note{block}Fields missing"
+    for block in ("sum", "avg", "min", "max"):
+        match = re.search(rf"type notes_{block}_fields \{{[^}}]*\}}", sdl)
+        assert match is not None, f"notes_{block}_fields missing"
         assert "price: Decimal" in match.group(0)
         assert "price: Float" not in match.group(0)
 
 
 def test_grouped_aggregate_is_the_free_type_no_reshape(schema):
-    """`<res>_group.aggregate` is the SAME free `NoteAggregate` — the grouped
+    """`<res>_group.aggregate` is the free aggregate type — the grouped
     surface composes the upstream typed key + free aggregate; it does not
     reshape into a grouped envelope, and the old stringly-typed `KeyValue`
     shape is gone."""
     sdl = schema.as_str()
     assert "type notes_group {" in sdl
-    assert "aggregate: NoteAggregate!" in sdl
+    assert "aggregate: notes_aggregate_fields!" in sdl
     assert "AggregateResponse" not in sdl
     assert "KeyValue" not in sdl
 
@@ -268,7 +226,7 @@ def test_aggregate_is_the_native_type_no_reshape(schema):
     """The ``aggregate`` field is the library's own ``<Model>Aggregate`` —
     proof there is no nestjs-style ``<Model>AggregateResponse`` reshape."""
     sdl = schema.as_str()
-    assert "aggregate: NoteAggregate!" in sdl
+    assert "aggregate: notes_aggregate_fields!" in sdl
     assert "AggregateResponse" not in sdl
 
 
@@ -297,7 +255,7 @@ def _chapter_resource(
         model=ChapterModel,
         name="chapters",
         filterable=(
-            ["title", "book", "book__author"]
+            ["title", "book__id", "book__author"]
             if filterable is None
             else filterable
         ),
@@ -314,42 +272,41 @@ def _chapter_resource(
 
 def _chapter_schema(*, groupable: list[str] | None = None):
     resource = _chapter_resource(groupable=groupable)
-    return strawberry.Schema(query=resource.query, types=resource.types)
+    return strawberry.Schema(
+        query=resource.query, types=resource.types, config=hasura_config()
+    )
 
 
-def test_nested_to_one_filter_path_extends_direct_relation_sdl_shape():
-    """Direct and nested relations are both flat terminal-key comparisons.
-
-    The complete ``__`` path is the field name in the existing resource
-    bool-exp. No parallel relation bool-exp type is generated, so a caller may
-    expose both ``book`` and ``book__author`` without a type collision or a
-    behavior change to the direct field.
-    """
+def test_a_path_is_a_field_of_the_linked_records_filter():
     sdl = _chapter_schema().as_str()
-    match = re.search(r"input chapters_bool_exp \{[^}]*\}", sdl)
 
-    assert match is not None
-    block = match.group(0)
-    assert "book: ID_comparison_exp" in block
-    assert "book__author: ID_comparison_exp" in block
-    assert "chapters_book_bool_exp" not in sdl
+    assert "  book: chapters_book_bool_exp" in sdl
+    block = re.search(r"input chapters_book_bool_exp \{[^}]*\}", sdl)
+    assert block is not None
+    assert "  id: ID_comparison_exp" in block[0]
+    assert "  author: ID_comparison_exp" in block[0]
+    assert "  _not: chapters_book_bool_exp" in block[0]
+
+
+def test_a_link_is_not_both_a_value_and_a_record():
+    with pytest.raises(ValueError, match="'book__id'"):
+        _chapter_resource(filterable=["book", "book__title"])
 
 
 def test_nested_scalar_terminal_uses_the_terminal_fields_scalar():
     """A ``__`` path may end at a scalar; the comparison follows that scalar.
 
-    ``book__title`` traverses the to-one ``book`` and compares the CharField
-    terminal, so the bool-exp entry is a String comparison, exactly like a
-    direct scalar column.
+    ``book: {title: ...}`` compares the CharField, exactly like a direct
+    scalar column.
     """
     resource = _chapter_resource(filterable=["title", "book__title"])
     sdl = strawberry.Schema(
-        query=resource.query, types=resource.types
+        query=resource.query, types=resource.types, config=hasura_config()
     ).as_str()
-    match = re.search(r"input chapters_bool_exp \{[^}]*\}", sdl)
+    match = re.search(r"input chapters_book_bool_exp \{[^}]*\}", sdl)
 
     assert match is not None
-    assert "book__title: String_comparison_exp" in match.group(0)
+    assert "title: String_comparison_exp" in match.group(0)
 
 
 @pytest.mark.django_db
@@ -390,7 +347,9 @@ def test_nested_terminal_fk_filter_accepts_the_group_bucket_value():
           chapters(where: $where, order_by: [{title: asc}]) { title }
         }
         """,
-        variable_values={"where": {"book__author": {"_eq": grouped_value}}},
+        variable_values={
+            "where": {"book": {"author": {"_eq": grouped_value}}}
+        },
     )
     assert filtered.errors is None, filtered.errors
     assert filtered.data["chapters"] == [
@@ -408,7 +367,10 @@ def test_direct_relation_filter_keeps_its_existing_scalar_shape():
     ChapterModel.objects.create(book=first, title="Keep", position=1)
     ChapterModel.objects.create(book=second, title="Drop", position=1)
 
-    result = _chapter_schema().execute_sync(
+    resource = _chapter_resource(filterable=["book"])
+    result = strawberry.Schema(
+        query=resource.query, config=hasura_config()
+    ).execute_sync(
         """
         query($where: chapters_bool_exp) {
           chapters(where: $where) { title }
@@ -424,10 +386,7 @@ def test_direct_relation_filter_keeps_its_existing_scalar_shape():
 def test_filterable_path_rejects_a_to_many_segment_at_build_time():
     with pytest.raises(
         FilterablePathError,
-        match=(
-            r"filterable path 'book__tags__name'.*"
-            r"to-many relation 'tags'.*only to-one"
-        ),
+        match="to-many link",
     ):
         _chapter_resource(filterable=["book__tags__name"])
 
@@ -435,10 +394,7 @@ def test_filterable_path_rejects_a_to_many_segment_at_build_time():
 def test_filterable_path_rejects_a_to_many_terminal_at_build_time():
     with pytest.raises(
         FilterablePathError,
-        match=(
-            r"filterable path 'book__tags'.*"
-            r"to-many relation 'tags'.*only to-one"
-        ),
+        match="to-many link",
     ):
         _chapter_resource(filterable=["book__tags"])
 
@@ -446,10 +402,7 @@ def test_filterable_path_rejects_a_to_many_terminal_at_build_time():
 def test_filterable_path_rejects_an_unknown_terminal_at_build_time():
     with pytest.raises(
         FilterablePathError,
-        match=(
-            r"filterable path 'book__publisher'.*terminates at "
-            r"'publisher'.*neither a relation nor a scalar field"
-        ),
+        match="book__publisher.*Cannot resolve",
     ):
         _chapter_resource(filterable=["book__publisher"])
 
@@ -470,7 +423,7 @@ def test_declared_sort_alias_is_a_wire_enum_field_only():
         delete=False,
     )
     sdl = strawberry.Schema(
-        query=resource.query, types=resource.types
+        query=resource.query, types=resource.types, config=hasura_config()
     ).as_str()
     assert (
         "input sort_chapters_order_by {\n  display_title: order_by\n}" in sdl

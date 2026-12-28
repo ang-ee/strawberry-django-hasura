@@ -4,9 +4,8 @@ import strawberry
 import strawberry_django
 from strawberry import auto
 from strawberry.tools import merge_types
-from strawberry.types import get_object_definition
 
-from strawberry_django_hasura import hasura_resource
+from strawberry_django_hasura import hasura_config, hasura_resource
 from tests.demo_schema import NoteWriteBackend
 from tests.models import NoteModel
 
@@ -77,6 +76,7 @@ def test_resources_share_node_without_sharing_aggregate_configuration(db):
     schema = strawberry.Schema(
         query=merge_types("Query", (measured.query, counted.query)),
         types=[*measured.types, *counted.types],
+        config=hasura_config(),
     )
     NoteModel.objects.create(title="One", word_count=7)
     result = schema.execute_sync("""
@@ -97,27 +97,6 @@ def test_resources_share_node_without_sharing_aggregate_configuration(db):
     """)
     assert invalid.errors
     assert "Cannot query field 'sum'" in invalid.errors[0].message
-
-
-def test_explicit_aggregate_name_preserves_legacy_prefix():
-    @strawberry_django.type(NoteModel)
-    class LegacyNode:
-        id: auto
-
-    resource = hasura_resource(
-        LegacyNode,
-        model=NoteModel,
-        name="legacy_notes",
-        filterable=["id"],
-        sortable=["id"],
-        aggregatable=["word_count"],
-        aggregate_name="LegacyNote",
-        get_queryset=lambda info: NoteModel.objects.all(),
-        write_backend=NoteWriteBackend(),
-    )
-    assert get_object_definition(resource.aggregate_type).name == (
-        "LegacyNoteAggregate"
-    )
 
 
 def test_same_resource_name_in_independent_schemas_keeps_recursive_inputs():
@@ -142,8 +121,12 @@ def test_same_resource_name_in_independent_schemas_keeps_recursive_inputs():
 
     first = build(["id", "title"])
     second = build(["id", "status"])
-    first_schema = strawberry.Schema(query=first.query, types=first.types)
-    second_schema = strawberry.Schema(query=second.query, types=second.types)
+    first_schema = strawberry.Schema(
+        query=first.query, types=first.types, config=hasura_config()
+    )
+    second_schema = strawberry.Schema(
+        query=second.query, types=second.types, config=hasura_config()
+    )
     assert first_schema._schema.get_type("same_notes_bool_exp").fields[
         "_not"
     ].type is first_schema._schema.get_type("same_notes_bool_exp")

@@ -22,7 +22,10 @@ import strawberry_django  # noqa: E402
 from django.db import connection, models  # noqa: E402
 from strawberry import auto  # noqa: E402
 
-from strawberry_django_hasura import hasura_resource  # noqa: E402
+from strawberry_django_hasura import (  # noqa: E402
+    hasura_config,
+    hasura_resource,
+)
 
 
 class Item(models.Model):
@@ -52,7 +55,9 @@ resource = hasura_resource(
     update=False,
     delete=False,
 )
-schema = strawberry.Schema(query=resource.query, types=resource.types)
+schema = strawberry.Schema(
+    query=resource.query, types=resource.types, config=hasura_config()
+)
 with connection.schema_editor() as editor:
     editor.create_model(Item)
 Item.objects.create(amount=3)

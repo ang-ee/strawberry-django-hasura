@@ -9,7 +9,7 @@ custom mapping — using only the documented `idType: "String"` option.
   Strawberry schema built with this library (the `notes` list with where /
   order_by / limit / offset, the free `notes_aggregate { aggregate, nodes }`,
   `notes_by_pk`, and `insert`/`update`/`delete`-by-pk). The public `id` is an
-  opaque sqid. Mirrors `tests/demo_schema.py`.
+  opaque sqid.
 - `server.py` — a minimal single-threaded `http.server` serving
   `schema.execute_sync` over an in-memory SQLite DB. A real backend serves the
   same schema through an ASGI/GraphQL view; this is the smallest thing that

@@ -10,15 +10,12 @@ from __future__ import annotations
 import datetime
 from typing import Any
 
-import pytest
 import strawberry
 import strawberry_django
 from django.db import models
 from strawberry import auto
-from strawberry.types import get_object_definition
 
-from strawberry_django_hasura import hasura_resource, paginate
-from strawberry_django_hasura.resource import _pin_snake_wire_names
+from strawberry_django_hasura import hasura_config, hasura_resource, paginate
 from tests.demo_schema import (
     Note,
     NoteWriteBackend,
@@ -29,37 +26,13 @@ from tests.demo_schema import (
 from tests.models import AuthorModel, BookModel, TagModel
 
 
-def encode_author(pk: int) -> str:
-    return f"auth{pk}"
-
-
-def decode_author(value: str) -> int:
-    return int(str(value).removeprefix("auth"))
-
-
-def encode_book(pk: int) -> str:
-    return f"book{pk}"
-
-
-def decode_book(value: str) -> int:
-    return int(str(value).removeprefix("book"))
-
-
-def encode_tag(pk: int) -> str:
-    return f"tag{pk}"
-
-
-def decode_tag(value: str) -> int:
-    return int(str(value).removeprefix("tag"))
-
-
 @strawberry_django.type(AuthorModel)
 class Author:
     name: auto
 
     @strawberry.field
     def id(self) -> strawberry.ID:
-        return strawberry.ID(encode_author(self.pk))
+        return strawberry.ID(str(self.pk))
 
 
 @strawberry_django.type(BookModel)
@@ -69,24 +42,18 @@ class Book:
 
     @strawberry.field
     def id(self) -> strawberry.ID:
-        return strawberry.ID(encode_book(self.pk))
+        return strawberry.ID(str(self.pk))
 
     @strawberry_django.field(only=["author_id"])
     def author(self) -> strawberry.ID:
-        return strawberry.ID(encode_author(self.author_id))
+        return strawberry.ID(str(self.author_id))
 
     @strawberry_django.field
     def tags(self) -> list[strawberry.ID]:
         return [
-            strawberry.ID(encode_tag(pk))
+            strawberry.ID(str(pk))
             for pk in self.tags.order_by("pk").values_list("pk", flat=True)
         ]
-
-
-@strawberry.type
-class RecursiveNode:
-    display_name: str
-    related_nodes: list[RecursiveNode]
 
 
 class BookWriteBackend:
@@ -96,7 +63,7 @@ class BookWriteBackend:
         tags = decoded.pop("tags", None)
         obj = BookModel.objects.create(**decoded)
         if tags is not None:
-            obj.tags.set(decode_tag(tag) for tag in tags)
+            obj.tags.set((tag) for tag in tags)
         return obj
 
     def update(
@@ -106,19 +73,19 @@ class BookWriteBackend:
         data: dict[str, Any],
     ) -> BookModel:
         del info
-        obj = BookModel.objects.get(pk=decode_book(pk))
+        obj = BookModel.objects.get(pk=(pk))
         decoded = _book_write_data(data)
         tags = decoded.pop("tags", None)
         for key, value in decoded.items():
             setattr(obj, key, value)
         obj.save(update_fields=[*decoded, "updated_at"])
         if tags is not None:
-            obj.tags.set(decode_tag(tag) for tag in tags)
+            obj.tags.set((tag) for tag in tags)
         return obj
 
     def delete(self, info: strawberry.Info, pk: str) -> BookModel | None:
         del info
-        obj = BookModel.objects.filter(pk=decode_book(pk)).first()
+        obj = BookModel.objects.filter(pk=(pk)).first()
         if obj is None:
             return None
         deleted_pk = obj.pk
@@ -130,15 +97,11 @@ class BookWriteBackend:
 def _book_write_data(data: dict[str, Any]) -> dict[str, Any]:
     out = dict(data)
     if "author" in out:
-        out["author_id"] = decode_author(out.pop("author"))
+        out["author_id"] = out.pop("author")
     return out
 
 
 def _book_resource(**kwargs: Any):
-    field_id_decode = {
-        "author": decode_author,
-        **kwargs.pop("field_id_decode", {}),
-    }
     return hasura_resource(
         Book,
         model=BookModel,
@@ -149,8 +112,6 @@ def _book_resource(**kwargs: Any):
         writable=kwargs.pop("writable", ["title", "author"]),
         get_queryset=lambda info: BookModel.objects.all(),
         write_backend=BookWriteBackend(),
-        id_decode=decode_book,
-        field_id_decode=field_id_decode,
         **kwargs,
     )
 
@@ -168,19 +129,6 @@ def test_paginate_keeps_caller_ordering(seeded_notes):
     """A caller-supplied ordering is left untouched."""
     paged = paginate(seeded_notes.objects.order_by("title"), 2, None)
     assert paged.query.order_by == ("title",)
-
-
-def test_snake_name_pinning_handles_recursive_node_graph():
-    """Nested snake-name pinning terminates on cyclic object graphs."""
-
-    _pin_snake_wire_names(RecursiveNode)
-    definition = get_object_definition(RecursiveNode)
-    assert definition is not None
-    fields = {
-        field.python_name: field.graphql_name for field in definition.fields
-    }
-    assert fields["display_name"] == "display_name"
-    assert fields["related_nodes"] == "related_nodes"
 
 
 def test_list_where_order_limit(schema, seeded_notes):
@@ -223,11 +171,11 @@ def test_list_where_by_sqid_id(schema, seeded_notes):
 def test_string_ilike(schema, seeded_notes):
     result = schema.execute_sync(
         "query($w: notes_bool_exp){ notes(where:$w){ title } }",
-        variable_values={"w": {"title": {"_ilike": "a"}}},
+        variable_values={"w": {"title": {"_ilike": "ALPHA"}}},
     )
     assert result.errors is None, result.errors
-    # "Alpha" and "Bravo" both contain a case-insensitive "a".
-    assert len(result.data["notes"]) == 2
+    # Without ``%`` the whole text must match.
+    assert result.data["notes"] == [{"title": "Alpha"}]
 
 
 def test_string_ilike_accepts_refine_contains_wildcard_pattern(
@@ -338,12 +286,13 @@ def test_writable_allowlist_shapes_insert_and_set_inputs(seeded_notes):
         writable=["title"],
         get_queryset=get_queryset,
         write_backend=NoteWriteBackend(),
-        id_decode=decode_sqid,
+        id_column="sqid",
     )
     write_schema = strawberry.Schema(
         query=resource.query,
         mutation=resource.mutation,
         types=resource.types,
+        config=hasura_config(),
     )
     sdl = write_schema.as_str()
 
@@ -382,12 +331,13 @@ def test_mutation_operations_can_be_disabled(seeded_notes):
         delete=False,
         get_queryset=get_queryset,
         write_backend=NoteWriteBackend(),
-        id_decode=decode_sqid,
+        id_column="sqid",
     )
     write_schema = strawberry.Schema(
         query=resource.query,
         mutation=resource.mutation,
         types=resource.types,
+        config=hasura_config(),
     )
     sdl = write_schema.as_str()
 
@@ -397,15 +347,8 @@ def test_mutation_operations_can_be_disabled(seeded_notes):
     assert "insert_patch_notes_one" not in sdl
     assert "delete_patch_notes_by_pk" not in sdl
     assert "patch_notes_insert_input" not in sdl
-    assert resource.enabled_operations == ("update",)
     assert resource.insert_input_type is None
     assert resource.set_input_type is not None
-    assert resource.pk_columns_input_type is not None
-    assert resource.insert_one_root is None
-    assert resource.update_by_pk_root == "update_patch_notes_by_pk"
-    assert resource.delete_by_pk_root is None
-    assert resource.insertable_fields == ()
-    assert resource.updatable_fields == ("title",)
 
 
 def test_insert_and_update_allowlists_can_differ(seeded_notes):
@@ -420,12 +363,13 @@ def test_insert_and_update_allowlists_can_differ(seeded_notes):
         updatable=["title", "status"],
         get_queryset=get_queryset,
         write_backend=NoteWriteBackend(),
-        id_decode=decode_sqid,
+        id_column="sqid",
     )
     write_schema = strawberry.Schema(
         query=resource.query,
         mutation=resource.mutation,
         types=resource.types,
+        config=hasura_config(),
     )
     sdl = write_schema.as_str()
 
@@ -447,6 +391,7 @@ def test_fk_public_id_fields_filter_and_write(db):
         query=resource.query,
         mutation=resource.mutation,
         types=[Author, *resource.types],
+        config=hasura_config(),
     )
     sdl = book_schema.as_str()
 
@@ -459,13 +404,11 @@ def test_fk_public_id_fields_filter_and_write(db):
           books(where: $where) { title author }
         }
         """,
-        variable_values={
-            "where": {"author": {"_eq": encode_author(author.pk)}}
-        },
+        variable_values={"where": {"author": {"_eq": str(author.pk)}}},
     )
     assert listed.errors is None, listed.errors
     assert listed.data["books"] == [
-        {"title": "Compiler Notes", "author": encode_author(author.pk)}
+        {"title": "Compiler Notes", "author": str(author.pk)}
     ]
 
     inserted = book_schema.execute_sync(
@@ -477,56 +420,19 @@ def test_fk_public_id_fields_filter_and_write(db):
         variable_values={
             "object": {
                 "title": "New Systems",
-                "author": encode_author(other.pk),
+                "author": str(other.pk),
             }
         },
     )
     assert inserted.errors is None, inserted.errors
     assert inserted.data["insert_books_one"] == {
         "title": "New Systems",
-        "author": encode_author(other.pk),
+        "author": str(other.pk),
     }
     assert BookModel.objects.filter(title="New Systems", author=other).exists()
 
 
-def test_nested_boolean_filter_decodes_fk_public_id(db):
-    """A public-id FK filter nested under ``_and`` decodes its operand too.
-
-    ``field_decoders`` must propagate through the ``_and`` / ``_or`` / ``_not``
-    recursion — otherwise the raw sqid reaches the ORM lookup and the filter
-    mis-matches (or errors), silently widening a permission-naive read.
-    """
-    author = AuthorModel.objects.create(name="Ada")
-    other = AuthorModel.objects.create(name="Grace")
-    BookModel.objects.create(title="Compiler Notes", author=author)
-    BookModel.objects.create(title="Systems Notes", author=other)
-    resource = _book_resource()
-    book_schema = strawberry.Schema(
-        query=resource.query,
-        mutation=resource.mutation,
-        types=[Author, *resource.types],
-    )
-
-    listed = book_schema.execute_sync(
-        """
-        query($where: books_bool_exp) {
-          books(where: $where) { title author }
-        }
-        """,
-        variable_values={
-            "where": {"_and": [{"author": {"_eq": encode_author(author.pk)}}]}
-        },
-    )
-    assert listed.errors is None, listed.errors
-    assert listed.data["books"] == [
-        {"title": "Compiler Notes", "author": encode_author(author.pk)}
-    ]
-
-
-@pytest.mark.parametrize("with_id_decode", [False, True])
-def test_direct_many_to_many_filter_has_membership_semantics(
-    db, with_id_decode
-):
+def test_direct_many_to_many_filter_has_membership_semantics(db):
     """A direct to-many filter remains a related-key membership lookup."""
     author = AuthorModel.objects.create(name="Ada")
     wanted = TagModel.objects.create(name="wanted")
@@ -537,18 +443,18 @@ def test_direct_many_to_many_filter_has_membership_semantics(
     excluded.tags.add(other)
     resource = _book_resource(
         filterable=["title", "tags"],
-        field_id_decode={"tags": decode_tag} if with_id_decode else {},
     )
     book_schema = strawberry.Schema(
         query=resource.query,
         mutation=resource.mutation,
         types=[Author, *resource.types],
+        config=hasura_config(),
     )
 
     assert "tags: ID_comparison_exp" in _input_block(
         book_schema.as_str(), "books_bool_exp"
     )
-    operand = encode_tag(wanted.pk) if with_id_decode else str(wanted.pk)
+    operand = str(wanted.pk)
     listed = book_schema.execute_sync(
         """
         query($where: books_bool_exp) {
@@ -571,12 +477,12 @@ def test_many_to_many_public_id_fields_write_relation_arrays(db):
     book.tags.add(gamma)
     resource = _book_resource(
         writable=["title", "author", "tags"],
-        field_id_decode={"tags": decode_tag},
     )
     book_schema = strawberry.Schema(
         query=resource.query,
         mutation=resource.mutation,
         types=[Author, *resource.types],
+        config=hasura_config(),
     )
     sdl = book_schema.as_str()
 
@@ -592,15 +498,15 @@ def test_many_to_many_public_id_fields_write_relation_arrays(db):
         variable_values={
             "object": {
                 "title": "Tagged Systems",
-                "author": encode_author(author.pk),
-                "tags": [encode_tag(alpha.pk), encode_tag(beta.pk)],
+                "author": str(author.pk),
+                "tags": [str(alpha.pk), str(beta.pk)],
             }
         },
     )
     assert inserted.errors is None, inserted.errors
     assert inserted.data["insert_books_one"] == {
         "title": "Tagged Systems",
-        "tags": [encode_tag(alpha.pk), encode_tag(beta.pk)],
+        "tags": [str(alpha.pk), str(beta.pk)],
     }
 
     updated = book_schema.execute_sync(
@@ -610,14 +516,14 @@ def test_many_to_many_public_id_fields_write_relation_arrays(db):
         }
         """,
         variable_values={
-            "pk": {"id": encode_book(book.pk)},
-            "set": {"tags": [encode_tag(beta.pk)]},
+            "pk": {"id": str(book.pk)},
+            "set": {"tags": [str(beta.pk)]},
         },
     )
     assert updated.errors is None, updated.errors
     assert updated.data["update_books_by_pk"] == {
         "title": "Compiler Notes",
-        "tags": [encode_tag(beta.pk)],
+        "tags": [str(beta.pk)],
     }
     assert list(book.tags.order_by("pk").values_list("pk", flat=True)) == [
         beta.pk
@@ -635,6 +541,7 @@ def test_groups_support_relation_path_dimensions(db):
         query=resource.query,
         mutation=resource.mutation,
         types=resource.types,
+        config=hasura_config(),
     )
 
     result = book_schema.execute_sync(
@@ -696,6 +603,7 @@ def test_group_expression_provider_serves_rows_and_exact_count(db):
         query=resource.query,
         mutation=resource.mutation,
         types=resource.types,
+        config=hasura_config(),
     )
     ordinary = book_schema.execute_sync(
         """
@@ -712,19 +620,19 @@ def test_group_expression_provider_serves_rows_and_exact_count(db):
     query = """
         query {
           total: books_groups_count(
-            group_by: [{ field: AUTHOR__NAME }, { field: AUTHOR__ID }],
+            group_by: [{ field: AUTHOR__NAME }, { field: AUTHOR_ID }],
             where: {title: {_neq: "Never"}},
-            having: {count_gt: 1}
+            having: {count: {_gt: 1}}
           )
           page: books_groups(
-            group_by: [{ field: AUTHOR__NAME }, { field: AUTHOR__ID }],
+            group_by: [{ field: AUTHOR__NAME }, { field: AUTHOR_ID }],
             where: {title: {_neq: "Never"}},
-            having: {count_gt: 1},
+            having: {count: {_gt: 1}},
             order_by: [{field: "author__name", nulls: LAST}],
             limit: 1,
             offset: 0
           ) {
-            key { author__name author__id }
+            key { author__name author_id }
             aggregate { count }
           }
         }
@@ -743,7 +651,7 @@ def test_group_expression_provider_serves_rows_and_exact_count(db):
         "total": 1,
         "page": [
             {
-                "key": {"author__name": "Readable", "author__id": "42"},
+                "key": {"author__name": "Readable", "author_id": "42"},
                 "aggregate": {"count": 2},
             }
         ],
@@ -769,6 +677,7 @@ def test_groups_max_groups_caps_the_offset_page(db):
         query=resource.query,
         mutation=resource.mutation,
         types=[Author, *resource.types],
+        config=hasura_config(),
     )
 
     result = book_schema.execute_sync(

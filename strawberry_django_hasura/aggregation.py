@@ -1,84 +1,30 @@
-"""The free ``<Model>Aggregate`` — composed from the aggregates library.
+"""Resolve ``aggregate { count sum { ... } }``.
 
-This is the whole point of the Hasura dialect: the native
-``<Model>Aggregate`` type that ``strawberry-django-aggregates``'
-:class:`AggregateBuilder` already emits *is* Hasura's
-``aggregate { count sum {…} avg {…} min {…} max {…} }``. So there is **no
-reshape layer** — the nestjs path needed ~300 LOC (``build_aggregate_types``
-+ ``make_aggregate_resolver`` + ``_row_to_response``) to fold flat
-composite-key rows into a nested envelope; here the library's own type and
-its own ``shape_aggregate_row`` do it.
-
-This module composes three *public* primitives:
-
-- :class:`AggregateBuilder` — owns the ``<Model>Aggregate`` TYPE
-  (:func:`build_aggregate_type` returns ``builder.build().aggregate_type``).
-- :func:`compute_aggregation` — runs the one aggregation query.
-- :func:`shape_aggregate_row` — shapes the flat row into the type instance.
-
-The only Hasura-specific glue is (a) walking the GraphQL selection to learn
-which ``(op, field)`` pairs the client asked for — the operator vocabulary
-is the Hasura wire contract this library owns — and (b) filtering via the
-adapter's own ``where_to_q`` (the builder's native filter path speaks
-strawberry-django filter inputs, not a hand-shaped Hasura ``bool_exp``).
+``strawberry-django-aggregates`` makes the type and runs the query, and its
+type already has Hasura's shape. This module only reads which totals the
+client asked for.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any, cast
+from typing import Any
 
 import strawberry
 from django.db.models import QuerySet
 from strawberry.types.nodes import SelectedField, Selection
 from strawberry_django_aggregates import (
-    AggregateBuilder,
     AggregateOp,
     compute_aggregation,
     group_by_alias,
     shape_aggregate_row,
 )
 
-# Hasura ``aggregate`` sub-field name -> AggregateOp. The wire is snake_case
-# (Hasura convention), which equals the AggregateOp *value*, so the map is
-# every op keyed by its own value — no camelCase round-trip. ``count`` is
-# special (no nested field; ``field=None``); the rest carry one nested type
-# whose selected members name the measured columns.
 _OP_FROM_WIRE: dict[str, AggregateOp] = {op.value: op for op in AggregateOp}
 
 
-def build_aggregate_type(
-    model: type,
-    *,
-    name: str | None = None,
-    aggregate_fields: list[str] | None = None,
-    json_paths: Mapping[str, str] | None = None,
-) -> type:
-    """Return the native ``<Model>Aggregate`` strawberry type for a model.
-
-    A thin pass-through to :class:`AggregateBuilder` so a consumer needs only
-    this library's imports. ``aggregate_fields`` is the numeric/measurable
-    column allowlist (defaults to all eligible fields); ``name`` overrides the
-    type-name prefix (defaults to the model name).
-    """
-    built = AggregateBuilder(
-        model=model,
-        name_prefix=name,
-        aggregate_fields=aggregate_fields,
-        json_paths=dict(json_paths or {}),
-    ).build()
-    # ``aggregate_type`` is ``Any`` across the untyped-import seam (the
-    # aggregates library ships no ``py.typed`` yet); it is a strawberry type.
-    return cast("type", built.aggregate_type)
-
-
 def _selected_fields(selections: list[Selection]) -> list[SelectedField]:
-    """The ``SelectedField`` leaves of a selection, flattening fragments.
-
-    A client may request the ``aggregate`` sub-fields through a fragment spread
-    or inline fragment; both carry nested ``selections`` but are not themselves
-    ``SelectedField``. Recurse so requested measures are not silently dropped.
-    """
+    """The selected fields, also those inside fragments."""
     out: list[SelectedField] = []
     for selection in selections:
         if isinstance(selection, SelectedField):
@@ -92,14 +38,9 @@ def _ops_from_aggregate_blocks(
     blocks: list[SelectedField],
     json_paths: Mapping[str, str] | None = None,
 ) -> list[tuple[AggregateOp, str | None]]:
-    """Map selected ``aggregate`` sub-fields to deduped ``(op, field)`` pairs.
+    """Turn the fields selected under ``aggregate`` into ``(op, column)``.
 
-    ``blocks`` are the children of an ``aggregate`` selection: ``count`` (→
-    ``(COUNT, None)``) and one node per measure op (``sum``/``avg``/…), whose
-    own children name the measured columns (→ ``(op, "word_count")``).
-    ``count`` is always included (the non-null ``Int!``); pairs are deduped
-    preserving first-seen order (deterministic SQL). Shared by the free
-    ``<res>_aggregate`` resolver and the grouped ``<res>_groups`` resolver.
+    ``count`` is always there, and nothing comes twice.
     """
     aliases = {group_by_alias(path, None): path for path in json_paths or {}}
     requested: list[tuple[AggregateOp, str | None]] = []
@@ -129,11 +70,7 @@ def _requested_ops(
     info: strawberry.Info,
     json_paths: Mapping[str, str] | None = None,
 ) -> list[tuple[AggregateOp, str | None]]:
-    """Walk the ``aggregate { … }`` selection into ``(op, field)`` pairs.
-
-    The resolver IS the ``aggregate`` field, so ``info.selected_fields``'
-    children are the op blocks.
-    """
+    """The totals this query asks for."""
     blocks = [
         block
         for top in info.selected_fields
@@ -147,16 +84,10 @@ def make_aggregate_resolver(
     *,
     json_paths: Mapping[str, str] | None = None,
 ) -> Callable[[strawberry.Info, Callable[[Any], QuerySet[Any]]], Any]:
-    """Build the ``aggregate`` resolver for a model's ``<Model>Aggregate``.
+    """Build the resolver of ``aggregate``.
 
-    Composes the two public aggregates primitives: derives ``(op, field)`` from
-    the selection, runs one :func:`compute_aggregation`, and shapes the flat
-    row with :func:`shape_aggregate_row` — zero reshape of our own. The
-    returned resolver takes the per-request ``get_queryset(info)`` (the already
-    row-scoped, ``where``-filtered source the ``<resource>_aggregate``
-    container hands it — the same filtered queryset its ``nodes`` field uses).
+    It is called with the function that returns the filtered rows.
     """
-
     active_json_paths = dict(json_paths or {})
 
     def resolve(

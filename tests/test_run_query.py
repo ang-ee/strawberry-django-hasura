@@ -19,11 +19,11 @@ from strawberry.types import get_object_definition
 
 from strawberry_django_hasura import (
     InMemoryRowSource,
-    apply_in_memory,
+    hasura_config,
     hasura_run_query_resource,
 )
 from strawberry_django_hasura.filtering import PORTABLE_LOOKUPS
-from strawberry_django_hasura.run_query import _LOOKUP_OPS
+from strawberry_django_hasura.run_query import _LOOKUP_OPS, apply_in_memory
 
 
 @dataclasses.dataclass
@@ -56,7 +56,9 @@ def _schema() -> strawberry.Schema:
         source=InMemoryRowSource(lambda info: _ROWS),
     )
     return strawberry.Schema(
-        query=resource.query, types=[PlatformAddon, *resource.types]
+        query=resource.query,
+        types=[PlatformAddon, *resource.types],
+        config=hasura_config(),
     )
 
 
@@ -66,7 +68,7 @@ def _graphql_name(strawberry_type: type) -> str:
     return definition.name
 
 
-def test_run_query_resource_exposes_role_metadata() -> None:
+def test_run_query_resource_names_its_types() -> None:
     resource = hasura_run_query_resource(
         PlatformAddon,
         name="platform_addons",
@@ -75,27 +77,15 @@ def test_run_query_resource_exposes_role_metadata() -> None:
         source=InMemoryRowSource(lambda info: _ROWS),
     )
 
+    assert resource.name == "platform_addons"
     assert resource.node_type is PlatformAddon
-    assert _graphql_name(resource.filter_type) == "platform_addons_bool_exp"
-    assert _graphql_name(resource.order_by_type) == "platform_addons_order_by"
-    assert _graphql_name(resource.aggregate_container_type) == (
-        "platform_addons_aggregate"
-    )
-    assert _graphql_name(resource.aggregate_type) == "platform_addonsAggregate"
-    assert resource.insert_input_type is None
-    assert resource.set_input_type is None
-    assert resource.pk_columns_input_type is None
-    assert resource.group_type is None
-    assert resource.group_key_type is None
-    assert resource.group_by_spec_type is None
-    assert resource.group_order_type is None
-    assert resource.having_type is None
-    assert resource.list_root == "platform_addons"
-    assert resource.aggregate_root == "platform_addons_aggregate"
-    assert resource.detail_root == "platform_addons_by_pk"
-    assert resource.groups_root is None
-    assert resource.groups_count_root is None
-    assert resource.enabled_operations == ()
+    names = [_graphql_name(t) for t in resource.types]
+    assert names == [
+        "platform_addons_aggregate",
+        "platform_addons_aggregate_fields",
+        "platform_addons_bool_exp",
+        "platform_addons_order_by",
+    ]
 
 
 def test_list_filter_sort_and_aggregate_count() -> None:
@@ -126,7 +116,7 @@ def test_list_ilike_and_limit_offset() -> None:
         """
         query {
           platform_addons(
-            where: {label: {_ilike: "s"}}
+            where: {label: {_ilike: "%s%"}}
             order_by: [{label: asc}]
             limit: 1
             offset: 1
@@ -227,7 +217,9 @@ def test_decimal_maps_to_decimal_and_null_order(member, expected) -> None:
         source=InMemoryRowSource(lambda info: rows),
     )
     schema = strawberry.Schema(
-        query=resource.query, types=[Thing, *resource.types]
+        query=resource.query,
+        types=[Thing, *resource.types],
+        config=hasura_config(),
     )
     # decimal -> the shared owner's exact Decimal_comparison_exp (not Float,
     # which would round the operand through a double; not String).
@@ -276,7 +268,9 @@ def test_camelcase_node_field_is_filtered_by_python_attr() -> None:
         source=InMemoryRowSource(lambda info: rows),
     )
     schema = strawberry.Schema(
-        query=resource.query, types=[Widget, *resource.types]
+        query=resource.query,
+        types=[Widget, *resource.types],
+        config=hasura_config(),
     )
     result = schema.execute_sync(
         "{ widgets(where: {model_count: {_gt: 4}}) { id } }"
@@ -305,7 +299,9 @@ def _int_id_schema() -> strawberry.Schema:
         source=InMemoryRowSource(lambda info: rows),
     )
     return strawberry.Schema(
-        query=resource.query, types=[IntThing, *resource.types]
+        query=resource.query,
+        types=[IntThing, *resource.types],
+        config=hasura_config(),
     )
 
 
@@ -350,7 +346,9 @@ def test_date_comparison_preserves_the_date_scalar() -> None:
         source=InMemoryRowSource(lambda info: rows),
     )
     schema = strawberry.Schema(
-        query=resource.query, types=[Event, *resource.types]
+        query=resource.query,
+        types=[Event, *resource.types],
+        config=hasura_config(),
     )
     result = schema.execute_sync(
         '{ events(where: {on: {_gt: "2019-01-01"}}) { id } }'
@@ -378,13 +376,15 @@ def test_unmapped_operator_fails_loud_on_empty_source() -> None:
         source=InMemoryRowSource(lambda info: []),
     )
     schema = strawberry.Schema(
-        query=resource.query, types=[PlatformAddon, *resource.types]
+        query=resource.query,
+        types=[PlatformAddon, *resource.types],
+        config=hasura_config(),
     )
     result = schema.execute_sync(
-        '{ platform_addons(where: {label: {_iregex: "x"}}) { id } }'
+        '{ platform_addons(where: {label: {_iregex: "("}}) { id } }'
     )
     assert result.errors is not None
-    assert "not supported by the in-memory row source" in str(result.errors[0])
+    assert "not a valid search pattern" in str(result.errors[0])
 
 
 def test_id_field_must_be_filterable() -> None:
@@ -429,7 +429,9 @@ def test_by_pk_pushes_id_predicate_down_and_bounds_to_one() -> None:
         source=_RecordingSource(),
     )
     schema = strawberry.Schema(
-        query=resource.query, types=[PlatformAddon, *resource.types]
+        query=resource.query,
+        types=[PlatformAddon, *resource.types],
+        config=hasura_config(),
     )
     result = schema.execute_sync(
         '{ platform_addons_by_pk(id: "storage") { label } }'

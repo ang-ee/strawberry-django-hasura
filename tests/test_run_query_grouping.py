@@ -20,11 +20,11 @@ import strawberry
 import strawberry_django
 from strawberry import auto
 from strawberry.scalars import JSON
-from strawberry.types import get_object_definition
 from strawberry_django_aggregates import AggregateError
 
 from strawberry_django_hasura import (
     InMemoryRowSource,
+    hasura_config,
     hasura_resource,
     hasura_run_query_resource,
 )
@@ -172,7 +172,9 @@ def _resource(name="computed_fields", source=None, **options):
 
 
 def _schema(resource):
-    return strawberry.Schema(query=resource.query, types=resource.types)
+    return strawberry.Schema(
+        query=resource.query, types=resource.types, config=hasura_config()
+    )
 
 
 def _run(query, resource=None, **variables):
@@ -183,49 +185,32 @@ def _run(query, resource=None, **variables):
     return result.data
 
 
-def _graphql_name(strawberry_type):
-    return get_object_definition(strawberry_type).name
-
-
-def _group_type_names(resource) -> list[str]:
-    """Every grouped type name, read from the built resource."""
-    spec = get_object_definition(resource.group_by_spec_type)
-    field_enum = next(f for f in spec.fields if f.python_name == "field")
-    return [
-        _graphql_name(resource.group_type),
-        _graphql_name(resource.group_key_type),
-        _graphql_name(resource.group_by_spec_type),
-        field_enum.type.name,
-        _graphql_name(resource.having_type),
-        _graphql_name(resource.group_order_type),
-    ]
+GROUP_TYPES = (
+    "group",
+    "group_key",
+    "group_by",
+    "groupable_field",
+    "having",
+    "group_order_by",
+)
 
 
 def _group_contract(resource) -> dict[str, str]:
-    """The grouped root signatures plus every grouped type block.
-
-    The group's ``aggregate`` field names the resource's own aggregate type,
-    which each builder names independently; it is replaced by a placeholder
-    after checking it really is that resource's aggregate type.
-    """
+    """The lines and types of a schema that are about groups."""
     sdl = _schema(resource).as_str()
     contract = {}
-    for root in (resource.groups_root, resource.groups_count_root):
-        match = re.search(rf"^  {root}\(.*$", sdl, re.M)
+    for root in ("groups", "groups_count"):
+        match = re.search(rf"^  {resource.name}_{root}\(.*$", sdl, re.M)
         assert match is not None, root
         contract[root] = match[0]
-    for name in _group_type_names(resource):
+    for kind in GROUP_TYPES:
         match = re.search(
-            rf"^(?:type|input|enum) {name} \{{.*?^\}}", sdl, re.M | re.S
+            rf"^(?:type|input|enum) {resource.name}_{kind} \{{.*?^\}}",
+            sdl,
+            re.M | re.S,
         )
-        assert match is not None, name
-        contract[name] = match[0]
-    group = _graphql_name(resource.group_type)
-    own_aggregate = f"aggregate: {_graphql_name(resource.aggregate_type)}!"
-    assert own_aggregate in contract[group]
-    contract[group] = contract[group].replace(
-        own_aggregate, "aggregate: <resource aggregate>!"
-    )
+        assert match is not None, kind
+        contract[kind] = match[0]
     return contract
 
 
@@ -274,47 +259,13 @@ def test_groups_sdl_matches_a_model_resource():
     )
     row_contract = _group_contract(row_resource)
 
-    assert _group_type_names(row_resource) == _group_type_names(model_resource)
     assert row_contract == _group_contract(model_resource)
-    assert row_contract["parity_notes_groups"].startswith(
-        "  parity_notes_groups(group_by: ["
+    assert "aggregate: parity_notes_aggregate_fields!" in row_contract["group"]
+    # Computed rows can only be counted.
+    assert re.search(
+        r"type parity_notes_aggregate_fields \{\s+count: Int!\s+\}",
+        _schema(row_resource).as_str(),
     )
-    # The group aggregate is the resource's own aggregate type on both paths
-    # (checked in ``_group_contract``); for a row source that is the
-    # count-only payload ``<res>_aggregate`` already exposes.
-    aggregate = _graphql_name(row_resource.aggregate_type)
-    row_sdl = _schema(row_resource).as_str()
-    assert re.search(rf"type {aggregate} \{{\s+count: Int!\s+\}}", row_sdl)
-
-
-def test_groupable_resource_exposes_group_metadata_and_types():
-    resource = _resource()
-
-    assert resource.groups_root == "computed_fields_groups"
-    assert resource.groups_count_root == "computed_fields_groups_count"
-    # Generated names follow the model path's prefix rule exactly: Strawberry
-    # camel-cases a snake prefix the same way for both builders.
-    assert _group_type_names(resource) == [
-        "computed_fields_group",
-        "computedFieldsgroupkey",
-        "computedFieldsgroupbyspec",
-        "computed_fieldsGroupableField",
-        "computedFieldshaving",
-        "computedFieldsgrouporder",
-    ]
-    assert {
-        resource.group_type,
-        resource.group_key_type,
-        resource.group_by_spec_type,
-        resource.group_order_type,
-        resource.having_type,
-    } <= set(resource.types)
-    row_model = resource.row_model
-    assert row_model is not None
-    assert row_model._meta.abstract
-    assert [field.name for field in row_model._meta.get_fields()] == GROUPABLE
-    created = row_model._meta.get_field("created")
-    assert type(created).__name__ == "DateTimeField"
 
 
 def test_resource_without_groupable_is_unchanged():
@@ -326,9 +277,6 @@ def test_resource_without_groupable_is_unchanged():
         source=InMemoryRowSource(lambda info: ROWS),
     )
 
-    assert resource.groups_root is None
-    assert resource.groups_count_root is None
-    assert resource.row_model is None
     assert "plain_fields_groups" not in _schema(resource).as_str()
 
 
@@ -395,7 +343,7 @@ def test_null_and_empty_string_stay_distinct_buckets():
 
 def test_multi_level_groups_having_order_and_paging():
     query = """
-        query($having: computedFieldshaving, $limit: Int, $offset: Int) {
+        query($having: computed_fields_having, $limit: Int, $offset: Int) {
           computed_fields_groups(
             group_by: [{ field: ADDON }, { field: IS_RELATION }]
             having: $having
@@ -414,7 +362,7 @@ def test_multi_level_groups_having_order_and_paging():
     """
     every = _run(query)
     page = _run(query, limit=2, offset=1)
-    having = _run(query, having={"count_gt": 1})
+    having = _run(query, having={"count": {"_gt": 1}})
 
     def keys(data):
         return [
@@ -492,8 +440,8 @@ def test_enum_column_groups_into_a_typed_enum_key():
         (g["key"]["visibility"], g["aggregate"]["count"])
         for g in data["computed_fields_groups"]
     ] == [("INTERNAL", 2), ("PUBLIC", 3)]
-    key = _group_contract(resource)["computedFieldsgroupkey"]
-    assert "visibility: computed_fieldsVisibility" in key
+    key = _group_contract(resource)["group_key"]
+    assert "visibility: computed_fields_visibility" in key
 
 
 def test_empty_group_by_is_one_group_with_the_row_total():
@@ -540,26 +488,6 @@ def test_max_rows_does_not_cap_grouping_and_max_groups_caps_the_page():
     ]
 
 
-def test_group_key_encoders_shape_output_only():
-    resource = _resource(group_key_encoders={"addon": str.upper})
-    data = _run(
-        """
-        query {
-          computed_fields_groups(
-            group_by: [{ field: ADDON }]
-            order_by: [{ field: "addon", direction: DESC }]
-          ) { key { addon } aggregate { count } }
-        }
-        """,
-        resource=resource,
-    )
-
-    assert [
-        (g["key"]["addon"], g["aggregate"]["count"])
-        for g in data["computed_fields_groups"]
-    ] == [("NOTES", 2), ("AUTH", 3)]
-
-
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
@@ -567,7 +495,7 @@ def test_group_key_encoders_shape_output_only():
             'group_by: [{ field: MODEL }], order_by: [{ field: "name" }]',
             "Order term",
         ),
-        ("group_by: [{ field: NAME }]", "GroupableField"),
+        ("group_by: [{ field: NAME }]", "groupable_field"),
         ("group_by: [{ field: KIND, granularity: MONTH }]", "Granularity"),
         ("group_by: [{ field: MODEL }], limit: -1", "limit"),
     ],
@@ -618,11 +546,6 @@ def test_unsupported_groupable_column_type_fails_at_build(column):
         )
 
 
-def test_group_key_encoder_must_name_a_groupable_column():
-    with pytest.raises(ValueError, match="groupable"):
-        _resource(name="encoded_fields", group_key_encoders={"name": str})
-
-
 def test_negative_max_groups_fails_at_build():
     with pytest.raises(ValueError):
         _resource(name="capped_fields", max_groups=-1)
@@ -644,34 +567,6 @@ def test_a_column_named_like_the_count_measure_fails_at_build():
             source=InMemoryRowSource(lambda info: []),
             groupable=["count"],
         )
-
-
-def test_aggregate_name_prefixes_the_group_types():
-    resource = _resource(name="named_fields", aggregate_name="FieldStat")
-
-    assert _group_type_names(resource) == [
-        "named_fields_group",
-        "FieldStatGroupKey",
-        "FieldStatGroupBySpec",
-        "FieldStatGroupableField",
-        "FieldStatHaving",
-        "FieldStatGroupOrder",
-    ]
-    data = _run(
-        """
-        query {
-          named_fields_groups(group_by: [{ field: ADDON }]) {
-            key { addon }
-            aggregate { count }
-          }
-        }
-        """,
-        resource=resource,
-    )
-    assert [g["aggregate"]["count"] for g in data["named_fields_groups"]] == [
-        3,
-        2,
-    ]
 
 
 # --- model path: inputs validate before the scope callbacks run ------------

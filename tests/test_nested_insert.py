@@ -1,15 +1,4 @@
-"""Hasura-native nested object insert for a declared to-many relation.
-
-A ``NestedInsert`` declaration exposes ``insert_<res>_one(object: {...,
-<relation>: {data: [<child>...]}})`` — the parent and its array-relationship
-children written atomically. The library owns the input *shape* (the child row
-input + its ``{data: [...]}`` envelope + the optional field on the parent
-insert input) and reduces the envelope to plain nested dicts; the caller's
-``write_backend`` owns persistence and atomicity. These tests drive one
-mutation over the ``Book`` / ``Chapter`` pair and prove parent + children land
-together, a child failure rolls the whole write back, and the child input
-carries the optional public ``id`` that also drives an upsert diff.
-"""
+"""``lines=`` with a write backend: the inputs, and what the backend gets."""
 
 from __future__ import annotations
 
@@ -25,16 +14,13 @@ from strawberry import auto
 from strawberry.scalars import JSON
 
 from strawberry_django_hasura import (
-    NestedInsert,
+    hasura_config,
     hasura_resource,
     input_to_dict,
 )
 from tests.models import AuthorModel, BookModel, ChapterModel, TagModel
 from tests.test_crud import (
     _input_block,
-    decode_author,
-    encode_author,
-    encode_book,
 )
 
 
@@ -54,11 +40,11 @@ class BookWithChapters:
 
     @strawberry.field
     def id(self) -> strawberry.ID:
-        return strawberry.ID(encode_book(self.pk))
+        return strawberry.ID(str(self.pk))
 
     @strawberry_django.field(only=["author_id"])
     def author(self) -> strawberry.ID:
-        return strawberry.ID(encode_author(self.author_id))
+        return strawberry.ID(str(self.author_id))
 
     @strawberry_django.field
     def chapters(self) -> list[Chapter]:
@@ -83,7 +69,7 @@ class BookWithChaptersWriteBackend:
             payload = dict(data)
             chapters = payload.pop("chapters", None)
             if "author" in payload:
-                payload["author_id"] = decode_author(payload.pop("author"))
+                payload["author_id"] = payload.pop("author")
             book = BookModel.objects.create(**payload)
             for row in (chapters or {}).get("data", []):
                 child = dict(row)
@@ -112,11 +98,9 @@ def _book_with_chapters_resource(**overrides: Any):
         "sortable": ["title"],
         "aggregatable": [],
         "writable": ["title", "author"],
-        "field_id_decode": {"author": decode_author},
-        "nested": [NestedInsert(relation="chapters", model=ChapterModel)],
+        "lines": {"chapters": ["title", "position"]},
         "get_queryset": lambda info: BookModel.objects.all(),
         "write_backend": BookWithChaptersWriteBackend(),
-        "id_decode": lambda value: int(str(value).removeprefix("book")),
     }
     kwargs.update(overrides)
     return hasura_resource(BookWithChapters, **kwargs)
@@ -128,6 +112,7 @@ def _book_with_chapters_schema() -> strawberry.Schema:
         query=resource.query,
         mutation=resource.mutation,
         types=[Chapter, *resource.types],
+        config=hasura_config(),
     )
 
 
@@ -179,6 +164,7 @@ def test_nested_insert_sdl_shape():
         query=resource.query,
         mutation=resource.mutation,
         types=[Chapter, *resource.types],
+        config=hasura_config(),
     )
     sdl = schema.as_str()
 
@@ -197,7 +183,6 @@ def test_nested_insert_sdl_shape():
     assert "book:" not in child_body
     # And the built resource exposes the child input for a consumer's upsert.
     assert resource.nested_input_types["chapters"] is not None
-    assert resource.nested_arr_input_types["chapters"] is not None
 
 
 def test_nested_insert_persists_parent_and_children_atomically(db):
@@ -216,7 +201,7 @@ def test_nested_insert_persists_parent_and_children_atomically(db):
         variable_values={
             "object": {
                 "title": "Compiler Design",
-                "author": encode_author(author.pk),
+                "author": str(author.pk),
                 "chapters": {
                     "data": [
                         {"title": "Lexing", "position": 0},
@@ -255,7 +240,7 @@ def test_nested_insert_rolls_back_parent_on_child_failure(db):
         variable_values={
             "object": {
                 "title": "Doomed",
-                "author": encode_author(author.pk),
+                "author": str(author.pk),
                 "chapters": {
                     "data": [
                         {"title": "ok", "position": 0},
@@ -292,21 +277,6 @@ def test_input_to_dict_leaves_non_input_values_verbatim():
     assert isinstance(reduced["pair"], tuple)
 
 
-def test_nested_insert_spec_is_hashable():
-    """The frozen spec stays hashable however the sequence knobs are spelled
-    (they freeze to tuples), so specs can key registries / dedupe in sets."""
-
-    spec = NestedInsert(
-        relation="chapters",
-        model=ChapterModel,
-        insertable=["title"],
-        public_id_columns=["position"],
-    )
-    assert isinstance(hash(spec), int)
-    assert spec.insertable == ("title",)
-    assert spec.public_id_columns == ("position",)
-
-
 def test_nested_relation_accepts_accessor_and_query_name():
     """Without a ``related_name`` both reverse spellings build: the default
     ``<child>_set`` accessor and the related query name."""
@@ -317,7 +287,7 @@ def test_nested_relation_accepts_accessor_and_query_name():
 
         @strawberry.field
         def id(self) -> strawberry.ID:
-            return strawberry.ID(encode_author(self.pk))
+            return strawberry.ID(str(self.pk))
 
     for relation in ("bookmodel_set", "bookmodel"):
         resource = hasura_resource(
@@ -328,7 +298,7 @@ def test_nested_relation_accepts_accessor_and_query_name():
             sortable=[],
             aggregatable=[],
             writable=["name"],
-            nested=[NestedInsert(relation=relation, model=BookModel)],
+            lines={relation: ["title"]},
             get_queryset=lambda info: AuthorModel.objects.all(),
             write_backend=BookWithChaptersWriteBackend(),
         )
@@ -341,9 +311,7 @@ def test_nested_relation_accepts_accessor_and_query_name():
 
 def test_nested_relation_must_exist():
     with pytest.raises(FieldDoesNotExist, match="no relation 'shelves'"):
-        _book_with_chapters_resource(
-            nested=[NestedInsert(relation="shelves", model=ChapterModel)]
-        )
+        _book_with_chapters_resource(lines={"shelves": ["title"]})
 
 
 def test_nested_relation_must_be_reverse_to_many():
@@ -351,16 +319,7 @@ def test_nested_relation_must_be_reverse_to_many():
     not an AttributeError deep in schema build."""
 
     with pytest.raises(TypeError, match="not a reverse to-many"):
-        _book_with_chapters_resource(
-            nested=[NestedInsert(relation="author", model=AuthorModel)]
-        )
-
-
-def test_nested_model_must_match_the_relation_target():
-    with pytest.raises(TypeError, match="targets ChapterModel"):
-        _book_with_chapters_resource(
-            nested=[NestedInsert(relation="chapters", model=TagModel)]
-        )
+        _book_with_chapters_resource(lines={"author": ["name"]})
 
 
 def test_nested_back_fk_in_insertable_fails_fast():
@@ -368,65 +327,7 @@ def test_nested_back_fk_in_insertable_fails_fast():
     raises instead of being silently dropped."""
 
     with pytest.raises(TypeError, match="foreign key back to the parent"):
-        _book_with_chapters_resource(
-            nested=[
-                NestedInsert(
-                    relation="chapters",
-                    model=ChapterModel,
-                    insertable=["book", "title"],
-                )
-            ]
-        )
-
-
-def test_nested_requires_insert_enabled():
-    """``nested=`` only shapes insert inputs — a read-only resource must not
-    leak write-shaped child input types into its SDL."""
-
-    with pytest.raises(TypeError, match="requires\\s+insert=True"):
-        _book_with_chapters_resource(insert=False, update=False, delete=False)
-
-
-def test_nested_child_id_column_is_excluded():
-    """``NestedInsert(id_column=…)`` marks the child's public-id column as
-    server-owned — it never appears as a writable child field."""
-
-    resource = _book_with_chapters_resource(
-        nested=[
-            NestedInsert(
-                relation="chapters",
-                model=ChapterModel,
-                id_column="position",
-            )
-        ]
-    )
-    schema = strawberry.Schema(
-        query=resource.query,
-        mutation=resource.mutation,
-        types=[Chapter, *resource.types],
-    )
-    child_block = _input_block(schema.as_str(), "books_chapters_insert_input")
-    assert "position" not in child_block
-    assert "title: String" in child_block
-
-
-def test_nested_public_id_columns_type_child_columns_as_id():
-    resource = _book_with_chapters_resource(
-        nested=[
-            NestedInsert(
-                relation="chapters",
-                model=ChapterModel,
-                public_id_columns=["position"],
-            )
-        ]
-    )
-    schema = strawberry.Schema(
-        query=resource.query,
-        mutation=resource.mutation,
-        types=[Chapter, *resource.types],
-    )
-    child_block = _input_block(schema.as_str(), "books_chapters_insert_input")
-    assert "position: ID" in child_block
+        _book_with_chapters_resource(lines={"chapters": ["book", "title"]})
 
 
 def test_reverse_relations_are_never_writable():
@@ -448,7 +349,7 @@ def test_reverse_relations_are_never_writable():
         get_queryset=lambda info: TagModel.objects.all(),
         write_backend=BookWithChaptersWriteBackend(),
     )
-    assert resource.insertable_fields == ("name",)
+    assert list(resource.insert_input_type.__annotations__) == ["name"]
 
 
 def test_nested_null_envelope_means_no_children(db):
@@ -472,6 +373,7 @@ def test_nested_null_envelope_means_no_children(db):
         query=resource.query,
         mutation=resource.mutation,
         types=[Chapter, *resource.types],
+        config=hasura_config(),
     )
     result = schema.execute_sync(
         """
@@ -482,7 +384,7 @@ def test_nested_null_envelope_means_no_children(db):
         variable_values={
             "object": {
                 "title": "Solo",
-                "author": encode_author(author.pk),
+                "author": str(author.pk),
                 "chapters": None,
             }
         },
@@ -504,63 +406,10 @@ def test_child_column_named_id_collides_with_upsert_key():
     class _IdColumn:
         name = "id"
 
-    with pytest.raises(TypeError, match="collides with the public upsert"):
+    with pytest.raises(TypeError, match="collides with the id of a line"):
         _insert_input_type(
             "x_insert_input",
             [_IdColumn()],
-            frozenset(),
             _types.ModuleType("tests._x"),
-            with_public_id=True,
+            with_id=True,
         )
-
-
-def test_nested_insert_with_declared_root_argument(db):
-    class CapturingBackend(BookWithChaptersWriteBackend):
-        def __init__(self) -> None:
-            self.received: list[tuple[dict[str, Any], str | None]] = []
-
-        def create(
-            self,
-            info: strawberry.Info,
-            data: dict[str, Any],
-            *,
-            client_creation_key: str | None = None,
-        ) -> BookModel:
-            self.received.append((data, client_creation_key))
-            return super().create(info, data)
-
-    backend = CapturingBackend()
-    author = AuthorModel.objects.create(name="Ada")
-    resource = _book_with_chapters_resource(
-        write_backend=backend,
-        insert_arguments={"client_creation_key": str},
-    )
-    schema = strawberry.Schema(
-        query=resource.query,
-        mutation=resource.mutation,
-        types=[Chapter, *resource.types],
-    )
-    payload = {
-        "title": "Compiler",
-        "author": encode_author(author.pk),
-        "chapters": {"data": [{"title": "Parsing", "position": 1}]},
-    }
-    result = schema.execute_sync(
-        """mutation($object: books_insert_input!) {
-          insert_books_one(
-            object: $object, client_creation_key: "attempt-42"
-          ) { title chapters {title position} }
-        }""",
-        variable_values={"object": payload},
-    )
-
-    assert result.errors is None, result.errors
-    assert result.data == {
-        "insert_books_one": {
-            "title": "Compiler",
-            "chapters": [{"title": "Parsing", "position": 1}],
-        }
-    }
-    assert backend.received == [(payload, "attempt-42")]
-    book = BookModel.objects.get(title="Compiler")
-    assert book.chapters.get().title == "Parsing"

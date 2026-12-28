@@ -15,8 +15,10 @@ from strawberry_django_hasura import (
     OrderBy,
     SortAlias,
     apply_ordering,
+    hasura_config,
     hasura_resource,
 )
+from tests.conftest import order_by_input
 from tests.models import ReadBoundaryModel
 from tests.test_read_boundaries import ReadBoundaryNode
 
@@ -49,7 +51,9 @@ def alias_resource(*, aliases=None, sortable=None, annotated=True):
 
 
 def schema_for(resource):
-    return strawberry.Schema(query=resource.query, types=resource.types)
+    return strawberry.Schema(
+        query=resource.query, types=resource.types, config=hasura_config()
+    )
 
 
 @pytest.fixture
@@ -240,8 +244,8 @@ def test_alias_mapping_is_copied_and_wire_input_is_allowlisted(rows):
     )
     assert (
         result.errors
-        and "not defined by type 'alias_rows_order_by'"
-        in result.errors[0].message
+        and "type 'alias_rows_order_by'" in result.errors[0].message
+        and "_sort_title" in result.errors[0].message
     )
     sdl = schema.as_str()
     order_input = re.search(r"input alias_rows_order_by \{([^}]+)\}", sdl)[1]
@@ -258,7 +262,7 @@ def test_native_pk_sort_remains_the_selected_tiebreaker(rows):
     queryset = ReadBoundaryModel.objects.filter(status="public")
     ordered = apply_ordering(
         queryset,
-        [resource.order_by_type(score=OrderBy.asc, id=OrderBy.desc)],
+        [order_by_input(resource)(score=OrderBy.asc, id=OrderBy.desc)],
         id_column="code",
     )
     assert [

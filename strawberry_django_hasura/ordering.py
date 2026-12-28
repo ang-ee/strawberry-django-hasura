@@ -1,15 +1,7 @@
-"""Apply a Hasura ``order_by: [<resource>_order_by!]`` list to a queryset.
+"""Apply ``order_by: [<res>_order_by!]`` to a queryset.
 
-A Hasura ``<resource>_order_by`` is a per-field input of the ``order_by`` enum
-(``{word_count: desc, title: asc}``) — unlike nestjs's ``{field, direction}``
-shape. A client may pass several inputs in the list; within one input several
-fields may be set. Django ``.order_by()`` is the owner; this only translates
-the vocabulary. Explicit sortable aliases map wire names to queryset
-annotations — either installed by the source (a plain string) or prepared
-lazily by :func:`prepare_sort_aliases` from a :class:`SortAlias` expression
-provider, only when the alias is ordered. Other fields retain their Django
-column/path names. Django ordering expressions place nulls explicitly, and
-the primary key makes explicit ordering total.
+Nulls are placed as in Hasura on every database, and the primary key comes
+last, so that pages never overlap.
 """
 
 from __future__ import annotations
@@ -22,25 +14,24 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 import strawberry
-from django.core.exceptions import FieldDoesNotExist
+from django.core.exceptions import FieldError
 from django.db.models import F, Model, QuerySet
 from django.db.models.expressions import Combinable
 from django.db.models.expressions import OrderBy as DjangoOrderBy
 from strawberry import UNSET
 
-SortAliasExpression = Callable[[strawberry.Info, QuerySet[Any]], Combinable]
-"""Lazy alias provider: ``(info, queryset) -> <Django expression>``.
+from .paths import path_column
 
-``queryset`` is the request's already-scoped and ``where``-filtered source;
-return a per-row expression (``F``, ``Func``, an ``OuterRef``-correlated
-``Subquery``, …) for ``.alias()``. Deriving data from ``queryset`` itself
-makes the sort key depend on the request's ``where``.
+SortAliasExpression = Callable[[strawberry.Info, QuerySet[Any]], Combinable]
+"""Returns the Django expression to sort by.
+
+It gets the rows the client may see, already filtered.
 """
 
 
 @strawberry.enum(name="order_by")
 class OrderBy(enum.Enum):
-    """Hasura sort direction and explicit null placement."""
+    """Direction, and where nulls go."""
 
     asc = "asc"
     asc_nulls_first = "asc_nulls_first"
@@ -52,13 +43,10 @@ class OrderBy(enum.Enum):
 
 @dataclass(frozen=True)
 class SortAlias:
-    """A sortable wire alias targeting queryset annotation ``path``.
+    """Sorts by the annotation ``path``.
 
-    ``SortAlias("_x")`` (or the plain string ``"_x"``) expects the source to
-    have installed the annotation. With an ``expression`` provider the
-    annotation is prepared lazily — :func:`prepare_sort_aliases` calls
-    ``expression(info, queryset)`` only when ``order_by`` selects the alias
-    and installs the result via ``.alias()`` without selecting it.
+    Without ``expression`` the queryset must have the annotation already.
+    With it, the annotation is added only when a client sorts by it.
     """
 
     path: str
@@ -67,7 +55,7 @@ class SortAlias:
     def prepare(
         self, info: strawberry.Info, queryset: QuerySet[Any]
     ) -> QuerySet[Any]:
-        """Install the alias without selecting its value."""
+        """Add the annotation without selecting it."""
 
         if self.expression is None:
             return queryset
@@ -89,7 +77,7 @@ class SortAlias:
 def _sort_aliases(
     aliases: Mapping[str, str | SortAlias] | None,
 ) -> dict[str, SortAlias]:
-    """Normalize the public alias declaration at the ordering boundary."""
+    """Turn plain annotation names into :class:`SortAlias`."""
 
     normalized: dict[str, SortAlias] = {}
     for name, alias in (aliases or {}).items():
@@ -111,10 +99,9 @@ def validate_sortable(
     id_column: str = "pk",
     sortable_aliases: Mapping[str, str | SortAlias] | None = None,
 ) -> dict[str, SortAlias]:
-    """Allow scalar/to-one ORM paths and reject row-multiplying sorts.
+    """Refuse columns that don't exist or go through many rows.
 
-    Returns the normalized alias mapping so a builder validates and
-    normalizes once.
+    Returns the aliases as :class:`SortAlias`.
     """
     aliases = _sort_aliases(sortable_aliases)
     lazy_paths: dict[str, str] = {}
@@ -162,29 +149,17 @@ def validate_sortable(
         if wire_name in aliases:
             continue
         path = id_column if wire_name == "id" else wire_name
-        current = model
-        parts = path.split("__")
-        for index, part in enumerate(parts):
-            try:
-                field = (
-                    current._meta.pk
-                    if part == "pk"
-                    else current._meta.get_field(part)
-                )
-            except FieldDoesNotExist as exc:
-                raise ValueError(
-                    f"Invalid sortable field {wire_name!r}"
-                ) from exc
-            if field is None or field.many_to_many or field.one_to_many:
-                raise ValueError(
-                    f"Sortable field {wire_name!r} must not cross "
-                    "a to-many relation"
-                )
-            if index < len(parts) - 1:
-                related = field.related_model
-                if not field.is_relation or related is None:
-                    raise ValueError(f"Invalid sortable field {wire_name!r}")
-                current = related
+        try:
+            _, to_many = path_column(model, path)
+        except FieldError as error:
+            raise ValueError(
+                f"Invalid sortable field {wire_name!r}"
+            ) from error
+        if to_many:
+            raise ValueError(
+                f"Sortable field {wire_name!r} must not cross a to-many "
+                "relation"
+            )
     return aliases
 
 
@@ -200,12 +175,9 @@ def prepare_sort_aliases(
     id_column: str = "id",
     sortable_aliases: Mapping[str, str | SortAlias] | None = None,
 ) -> QuerySet[Any]:
-    """Install lazily declared alias annotations selected by ``order_by``.
+    """Add the annotations that ``order_by`` needs.
 
-    Compose this before :func:`apply_ordering`; it runs each selected
-    :class:`SortAlias` expression provider once and leaves the queryset
-    untouched when nothing lazy is ordered. Name translation itself stays in
-    :func:`apply_ordering`.
+    Call it before :func:`apply_ordering`.
     """
     aliases = _sort_aliases(sortable_aliases)
     clauses = _order_clauses(order_by, id_column=id_column, aliases=aliases)
@@ -224,12 +196,7 @@ def order_clauses(
     id_column: str = "id",
     sortable_aliases: Mapping[str, str | SortAlias] | None = None,
 ) -> list[DjangoOrderBy]:
-    """Flatten a Hasura ``order_by`` list into Django ``.order_by()`` clauses.
-
-    Iterates inputs (then fields within each) in declaration order so the
-    emitted clause order is deterministic and matches the wire order. Each
-    clause is an ``OrderBy(F(column), ...)`` expression with null placement.
-    """
+    """Turn an ``order_by`` list into Django ``OrderBy`` expressions."""
     aliases = _sort_aliases(sortable_aliases)
     return _order_clauses(order_by, id_column=id_column, aliases=aliases)
 
@@ -240,8 +207,6 @@ def _order_clauses(
     id_column: str,
     aliases: Mapping[str, SortAlias],
 ) -> list[DjangoOrderBy]:
-    """Build clauses from aliases already normalized at the public boundary."""
-
     clauses: list[DjangoOrderBy] = []
     for entry in order_by or []:
         for f in dataclasses.fields(entry):
@@ -285,12 +250,10 @@ def apply_ordering(
     id_column: str = "id",
     sortable_aliases: Mapping[str, str | SortAlias] | None = None,
 ) -> QuerySet[Any]:
-    """Order native fields/annotations, adding a PK tie breaker when absent.
+    """Order by what the client asked for, then by primary key.
 
-    This only translates names and never adds SQL: the source (or a prior
-    :func:`prepare_sort_aliases`) owns annotation expressions and row
-    cardinality. Only selected aliases must be present; an empty input
-    preserves source ordering.
+    Without ``order_by`` the queryset keeps its own order. An annotation must
+    already be there, see :func:`prepare_sort_aliases`.
     """
     aliases = _sort_aliases(sortable_aliases)
     clauses = _order_clauses(order_by, id_column=id_column, aliases=aliases)

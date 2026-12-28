@@ -8,7 +8,7 @@ import strawberry_django
 from django.db.models import Value
 from strawberry_django.optimizer import DjangoOptimizerExtension
 
-from strawberry_django_hasura import hasura_resource
+from strawberry_django_hasura import hasura_config, hasura_resource
 from tests.models import BookModel
 from tests.test_async import _run_async
 from tests.test_optimizer import BookType, _NoWrites, _seed
@@ -45,12 +45,13 @@ def _schema(extension, node_type=BookType):
         query=resource.query,
         types=resource.types,
         extensions=[extension] if extension is not None else [],
+        config=hasura_config(),
     )
 
 
 def _execute(schema, root, asynchronous, *, marker=False):
     fields = "title author { name } tags { name }"
-    selection = "{" + fields + (" extensionMarker" if marker else "") + "}"
+    selection = "{" + fields + (" extension_marker" if marker else "") + "}"
     arguments = "($id: String!)" if root == "books_by_pk" else ""
     document = f"query{arguments} {{ {_ROOTS[root]} {selection} }}"
     if root == "nodes":
@@ -105,7 +106,7 @@ def test_active_extension_runs_before_materialization(root, asynchronous):
                 {"name": f"tag-{i}-a"},
                 {"name": f"tag-{i}-b"},
             ],
-            "extensionMarker": True,
+            "extension_marker": True,
         }
         for i in range(1 if root == "books_by_pk" else 2)
     ]

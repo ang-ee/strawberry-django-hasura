@@ -10,11 +10,10 @@ from strawberry.tools import merge_types
 from strawberry_django.optimizer import DjangoOptimizerExtension
 
 from strawberry_django_hasura import (
-    NestedInsert,
     hasura_config,
     hasura_resource,
 )
-from tests.models import AuthorModel, BookModel, ChapterModel
+from tests.models import AuthorModel, BookModel
 
 
 @strawberry_django.type(AuthorModel, name="Author")
@@ -230,16 +229,3 @@ def test_a_refused_write_leaves_the_others(db):
         "b": None,
         "c": {"name": "Cy"},
     }
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {"nested": [NestedInsert(relation="chapters", model=ChapterModel)]},
-        {"field_id_decode": {"author": int}},
-        {"insert_arguments": {"creation_key": str}},
-    ],
-)
-def test_features_the_default_cannot_save_need_a_backend(extra):
-    with pytest.raises(TypeError, match="write_backend"):
-        build(**extra)

@@ -9,7 +9,7 @@ import strawberry
 import strawberry_django
 from django.db import transaction
 
-from strawberry_django_hasura import hasura_resource
+from strawberry_django_hasura import hasura_config, hasura_resource
 from tests.models import NoteModel
 
 
@@ -81,6 +81,7 @@ def tenant_resource(db):
         query=resource.query,
         mutation=resource.mutation,
         types=resource.types,
+        config=hasura_config(),
     )
     return schema, own, other
 

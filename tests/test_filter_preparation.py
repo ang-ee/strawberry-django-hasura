@@ -4,7 +4,7 @@ import pytest
 import strawberry
 from django.db.models import F, Q
 
-from strawberry_django_hasura import hasura_resource
+from strawberry_django_hasura import hasura_config, hasura_resource
 from strawberry_django_hasura.filtering import filter_queryset
 from tests.demo_schema import Note, NoteWriteBackend
 from tests.models import NoteModel
@@ -70,7 +70,9 @@ def test_resource_prepares_each_filtered_surface_once(where):
         groupable=["status"],
         prepare_filter_queryset=prepare,
     )
-    result = strawberry.Schema(query=resource.query).execute_sync(
+    result = strawberry.Schema(
+        query=resource.query, config=hasura_config()
+    ).execute_sync(
         """query($where: prepared_notes_bool_exp) {
           rows: prepared_notes(where: $where) { title }
           total: prepared_notes_aggregate(where: $where) {

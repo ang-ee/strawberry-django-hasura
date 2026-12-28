@@ -78,16 +78,16 @@ wheels = [
 
 [[package]]
 name = "django"
-version = "6.0.6"
+version = "6.1.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asgiref" },
     { name = "sqlparse" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/78/29/ac41e16097af67066d97a7d5775c5d8e7efc5d0284f6b0a159e07b9adb92/django-6.0.6.tar.gz", hash = "sha256:ad03916ba59523d781ae5c3f631960c23d69a9d9c43cecda52fc23b47e953713", size = 10905525, upload-time = "2026-06-03T13:02:46.503Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/24/ee/343918ea09635e6971a2ade48e3d5faf44a2fc26d5b2afc83aa818b66ecd/django-6.1.4.tar.gz", hash = "sha256:15426d60693e8d1cdeb73cbbb776a2222a6953cf9e16de32e303bd9581e3cbef", size = 11335413, upload-time = "2026-12-02T12:54:18.173Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/eb/50/23f9dc45483419a3cc2085b498b25adfbf10642b2941c73e6d2dfaffc9ab/django-6.0.6-py3-none-any.whl", hash = "sha256:25148b1194c47c2e685e5f5e9c5d59c78b075dfd282cb9618861ba6c1708f4d2", size = 8373354, upload-time = "2026-06-03T13:02:41.72Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/fa/9d178231a76bcfbf70335e39dabdb7ab78ab31ed8b88592c2e984fc7f506/django-6.1.4-py3-none-any.whl", hash = "sha256:941282c664a01ab88c5d895c53ddcd30bb171df880a8f21cae526823ee6ce57b", size = 8440762, upload-time = "2026-12-02T12:54:11.868Z" },
 ]
 
 [[package]]
@@ -100,6 +100,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/7c/df/763d5d58bc543c69a2a33c8d2551a75472eeb0576111e117e48d4711e17e/django_choices_field-5.0.0.tar.gz", hash = "sha256:251cac963985489dab7b474c749930dc3aecdbfaf7ec0f0d49aca964e72783a5", size = 6302, upload-time = "2026-12-21T11:34:18.426Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/9c/e0/eb2f8c370767943811d1269f5db8592e6c7e695f0be432fa353696ec2579/django_choices_field-5.0.0-py3-none-any.whl", hash = "sha256:e36df9caf9269007c2f009eac361a913b58b1eef71188c9329c4ba5e63719d6f", size = 6991, upload-time = "2026-12-21T11:34:19.132Z" },
+]
+
+[[package]]
+name = "django-sqids"
+version = "0.2.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "sqids" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/cd/86/f0be1a2882fc55839b61245101a32a6a6600a925e4ea3821d446bbeb9a53/django_sqids-0.2.2.tar.gz", hash = "sha256:853af6efef57644867f2e46fc1f01e814fb7c9b297163f143724a280dca738dd", size = 5371, upload-time = "2025-07-09T14:58:18.02Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d4/c9/3520ed5bad42f45c8ce5b7c31a7a87666cf05346fc53d825826fd86caf8d/django_sqids-0.2.2-py3-none-any.whl", hash = "sha256:ddec508a29e9b51474e3ef78a148d906151b4863e830f59d3f13fadf94e90a79", size = 6306, upload-time = "2025-07-09T14:58:16.742Z" },
 ]
 
 [[package]]
@@ -367,6 +379,15 @@ wheels = [
 ]
 
 [[package]]
+name = "sqids"
+version = "0.5.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/33/5b/98c1b37109210631875092d9e7cb7aef3fda2f03780dd999fe5854afa5f3/sqids-0.5.2.tar.gz", hash = "sha256:5ac08f0c5c9b6814bc2e7c79ee5931e0849d25d95c50e415771b022a44f58af9", size = 18213, upload-time = "2025-05-13T16:36:35.644Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7c/96/178018f3d5b871042e257e9e1db26c6aeb2a704e72cdc884cd2a8918ac2b/sqids-0.5.2-py3-none-any.whl", hash = "sha256:0089ba823e21fd44290c7225f02fb0b5140c36e41959c04d86d3f6f2513799be", size = 8870, upload-time = "2025-05-13T16:36:34.072Z" },
+]
+
+[[package]]
 name = "sqlparse"
 version = "0.5.5"
 source = { registry = "https://pypi.org/simple" }
@@ -403,6 +424,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "django-choices-field" },
+    { name = "django-sqids" },
     { name = "django-stubs" },
     { name = "mypy" },
     { name = "psycopg", extra = ["binary"] },
@@ -422,6 +444,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "django-choices-field", specifier = ">=5" },
+    { name = "django-sqids", specifier = ">=0.2.2" },
     { name = "django-stubs", specifier = ">=5" },
     { name = "mypy", specifier = ">=1.10" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3" },
