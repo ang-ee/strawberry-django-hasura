@@ -7,6 +7,13 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- `write_backend` is optional on `hasura_resource`. Without it,
+  strawberry-django validates and saves the model, and update and delete reach
+  only the rows `get_queryset` returns. `nested` and `field_id_decode` still
+  need a `write_backend`.
+
 ### Changed
 
 - **Breaking:** a django-choices-field column (`TextChoicesField`,

@@ -86,7 +86,7 @@ from .inputs import (
 from .inputs import (
     pin_snake_wire_names as _pin_snake_wire_names,
 )
-from .mutations import input_to_dict
+from .mutations import ModelWriteBackend, input_to_dict
 from .ordering import (
     SortAlias,
     apply_ordering,
@@ -644,7 +644,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     get_aggregate_queryset: (
         Callable[[strawberry.Info], QuerySet[Any]] | None
     ) = None,
-    write_backend: WriteBackend,
+    write_backend: WriteBackend | None = None,
     id_decode: Callable[[Any], Any] | None = None,
     id_column: str = "pk",
     insert_arguments: Mapping[str, Any] | None = None,
@@ -714,6 +714,9 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     used by aggregate math and groups when a consumer needs a different
     queryset policy there; aggregate ``nodes`` still use ``get_queryset``.
     ``write_backend`` is the authorized-write seam (:class:`WriteBackend`).
+    Omit it to validate and save with strawberry-django; an update or delete
+    then reaches only the rows ``get_queryset`` returns, and a linked row is
+    named by its own ``id_column``.
     ``id_decode`` / ``id_column`` map the public ``id`` operand onto the ORM
     lookup for the sqid boundary (defaults to a raw-pk project).
 
@@ -724,6 +727,17 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     or use ``hasura_config()`` when snake_case is required on those fields.
     """
     res = name or model.__name__.lower()
+
+    def row_by_id(info: strawberry.Info, id: str) -> QuerySet[Any]:
+        lookup = id_decode(id) if id_decode is not None else id
+        return get_queryset(info).filter(**{id_column: lookup})
+
+    if write_backend is None:
+        if nested or field_id_decode:
+            raise TypeError(
+                "nested= and field_id_decode= require a write_backend"
+            )
+        write_backend = ModelWriteBackend(model, id_column, row_by_id)
     insert_arguments = dict(insert_arguments or {})
     update_arguments = dict(update_arguments or {})
     caller_arguments: dict[str, list[Parameter]] = {"insert": [], "update": []}
@@ -1056,8 +1070,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     }
 
     def resolve_by_pk(self: Any, info: strawberry.Info, id: str) -> Any | None:
-        lookup = id_decode(id) if id_decode is not None else id
-        qs = get_queryset(info).filter(**{id_column: lookup})
+        qs = row_by_id(info, id)
         # All row roots compose the public optimizer before evaluation.
         # ``django_resolver`` keeps that evaluation safe under both GraphQL
         # executors; the callback remains the root's row-scope owner.

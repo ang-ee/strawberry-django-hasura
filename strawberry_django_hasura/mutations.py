@@ -1,7 +1,8 @@
 """Helpers for Hasura mutation inputs (insert / update / delete by pk).
 
-The owner of persistence is the Django model; this only translates the
-Hasura input envelopes into model kwargs:
+The owner of persistence is the Django model, saved by strawberry-django
+unless the caller brings a write backend; this only translates the Hasura
+input envelopes into model kwargs:
 
 - ``insert_<resource>_one(object: <resource>_insert_input)`` →
   ``create(**...)``.
@@ -21,10 +22,39 @@ that happens to be a dataclass — passes through verbatim.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
+import strawberry
+from django.db.models import Model, QuerySet
 from strawberry import UNSET
 from strawberry.types import get_object_definition
+from strawberry_django.mutations import resolvers
+
+
+@dataclass(frozen=True)
+class ModelWriteBackend:
+    """The default ``write_backend``: strawberry-django validates and saves."""
+
+    model: type[Model]
+    id_column: str
+    row_by_id: Callable[[strawberry.Info, str], QuerySet[Any]]
+
+    def create(self, info: strawberry.Info, data: dict[str, Any]) -> Any:
+        return resolvers.create(
+            info, self.model, data, key_attr=self.id_column
+        )
+
+    def update(
+        self, info: strawberry.Info, pk: str, data: dict[str, Any]
+    ) -> Any:
+        row = self.row_by_id(info, pk).get()
+        return resolvers.update(info, row, data, key_attr=self.id_column)
+
+    def delete(self, info: strawberry.Info, pk: str) -> Any | None:
+        row = self.row_by_id(info, pk).first()
+        return None if row is None else resolvers.delete(info, row)
 
 
 def input_to_dict(value: Any) -> dict[str, Any]:

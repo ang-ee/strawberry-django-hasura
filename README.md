@@ -90,6 +90,7 @@ def get_queryset(info):
     return Note.objects.filter(owner=info.context.request.user)
 
 
+# Optional: without one, strawberry-django validates and saves the model.
 class NoteWriteBackend:               # the authorized-write seam (a Protocol)
     def create(self, info, data):     # insert_notes_one(object:)
         obj = Note(owner=info.context.request.user, **data)

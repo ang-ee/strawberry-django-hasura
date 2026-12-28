@@ -363,7 +363,12 @@ ORM roots compose Strawberry Django's resolver and optimizer facilities for
 sync and async execution. Sources supplied to the builder define root row
 scope; the builder does not apply a second node-level `get_queryset` policy
 after pagination. Backend authorization, validation, relation-ID checks and
-transactionality remain in the caller's `WriteBackend`. GraphQL meta fields
+transactionality remain in the caller's `WriteBackend`. Without one,
+strawberry-django validates (`full_clean`) and saves in a transaction: update
+and delete reach only the rows `get_queryset` returns (an unknown id raises
+`DoesNotExist` on update and returns `null` on delete), and a linked row is
+named by its own `id_column` and is not scoped. `nested` and `field_id_decode`
+need a caller's backend. GraphQL meta fields
 such as `__typename` are never forwarded as ORM aggregate measures.
 
 ## Nested object insert (opt-in, additive)

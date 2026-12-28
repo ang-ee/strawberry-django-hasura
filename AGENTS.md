@@ -40,7 +40,7 @@ primitives above — it owns only *composition + naming*. It derives the
 comparison/order scalar of each column from the **Django field** and the
 `insert`/`_set` writable columns from the model's editable, non-pk, non-auto
 fields; row scoping (`get_queryset`), authorized writes (`write_backend`, a
-`Protocol`), root-argument semantics (`insert_arguments` / `update_arguments`
+`Protocol`; strawberry-django saves when it is omitted), root-argument semantics (`insert_arguments` / `update_arguments`
 handled by the backend), and the sqid⇄pk boundary (`id_decode`) stay
 caller-supplied (no rebac/Angee imports leak in). Crucially it **pins the
 snake_case wire names itself** — per root field, argument, generated input field, and
