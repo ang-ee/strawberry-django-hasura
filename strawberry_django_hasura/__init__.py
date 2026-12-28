@@ -6,7 +6,7 @@ from .connection import paginate
 from .filtering import comparison_to_q, where_to_q
 from .grouping import GroupField, GroupFieldBatch, GroupFieldInputs
 from .mutations import input_to_dict
-from .naming import SnakeNameConverter, hasura_config
+from .naming import hasura_config
 from .ordering import (
     OrderBy,
     SortAlias,
@@ -30,7 +30,6 @@ __all__ = [
     "InMemoryRowSource",
     "OrderBy",
     "RowSource",
-    "SnakeNameConverter",
     "SortAlias",
     "WriteBackend",
     "apply_ordering",

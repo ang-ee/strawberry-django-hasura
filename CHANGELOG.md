@@ -36,7 +36,9 @@ and this project adheres to
 ### Changed
 
 - **Breaking:** build every schema with `config=hasura_config()`. Types are no
-  longer renamed one by one, so without it a client sees `orderBy`.
+  longer renamed one by one, so without it a client sees `orderBy`. The config
+  is Strawberry's `auto_camel_case=False`, which also keeps the class name of a
+  schema directive. Give yours a `name` to keep the old one.
 - **Breaking:** aggregate and group types always start with the resource name.
   `aggregate_name` is gone.
 - **Breaking:** `_like` and `_ilike` without `%` match the whole text, as in
@@ -71,7 +73,8 @@ and this project adheres to
   Read them from the schema.
 - **Breaking:** the exports `build_aggregate_type`, `make_aggregate_resolver`,
   `make_aggregate_container`, `order_clauses`, `apply_in_memory`,
-  `where_matches`, `GroupByExpressionProvider` and `SortAliasExpression`.
+  `where_matches`, `GroupByExpressionProvider`, `SortAliasExpression` and
+  `SnakeNameConverter`.
 
 ## [0.15.0] — 2026-11-06
 

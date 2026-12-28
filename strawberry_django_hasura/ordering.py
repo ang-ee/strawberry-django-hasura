@@ -19,6 +19,7 @@ from django.db.models import F, Model, QuerySet
 from django.db.models.expressions import Combinable
 from django.db.models.expressions import OrderBy as DjangoOrderBy
 from strawberry import UNSET
+from strawberry_django.ordering import Ordering
 
 from .paths import path_column
 
@@ -39,6 +40,15 @@ class OrderBy(enum.Enum):
     desc = "desc"
     desc_nulls_first = "desc_nulls_first"
     desc_nulls_last = "desc_nulls_last"
+
+
+_ORDERINGS = {
+    direction: Ordering[direction.name.upper()] for direction in OrderBy
+} | {
+    # Without a place for nulls, every database would choose its own.
+    OrderBy.asc: Ordering.ASC_NULLS_LAST,
+    OrderBy.desc: Ordering.DESC_NULLS_FIRST,
+}
 
 
 @dataclass(frozen=True)
@@ -216,30 +226,7 @@ def _order_clauses(
             column = aliases[f.name].path if f.name in aliases else f.name
             if f.name == "id":
                 column = id_column
-            ascending = direction in (
-                OrderBy.asc,
-                OrderBy.asc_nulls_first,
-                OrderBy.asc_nulls_last,
-            )
-            nulls_first = direction in (
-                OrderBy.asc_nulls_first,
-                OrderBy.desc,
-                OrderBy.desc_nulls_first,
-            )
-            expression = F(column)
-            if ascending:
-                clause = (
-                    expression.asc(nulls_first=True)
-                    if nulls_first
-                    else expression.asc(nulls_last=True)
-                )
-            else:
-                clause = (
-                    expression.desc(nulls_first=True)
-                    if nulls_first
-                    else expression.desc(nulls_last=True)
-                )
-            clauses.append(clause)
+            clauses.append(_ORDERINGS[direction].resolve(column))
     return clauses
 
 
