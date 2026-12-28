@@ -49,6 +49,32 @@ the optional `aggregate_name` override; an override must be unique in a schema.
 - `update_notes_by_pk(pk_columns: notes_pk_columns_input!, _set: notes_set_input!): Note`
 - `delete_notes_by_pk(id: String!): Note`
 
+### A row with its lines (opt-in)
+
+`hasura_resource(..., lines={"lines": ["title", "price"]})` maps to-many child
+relations to their writable columns. Both inputs then take the rows:
+
+```graphql
+update_invoices_by_pk(pk_columns: {id: "1"}, _set: {
+  lines: {data: [{id: "7", price: 5}, {title: "New"}]}
+}) { lines { id title price } }
+```
+
+- The client sends all the rows. One with an `id` is changed, one without is
+  added, and a missing one is deleted. Leave the relation out, or send `null`,
+  to keep the rows as they are.
+- An `id` that isn't a row of this parent is refused, and so is giving one
+  twice. A row the reader can't see, by the `get_queryset` of its type, is
+  neither changed nor deleted.
+- The order of the list is kept when the child model has Django's
+  `order_with_respect_to` for this parent.
+- All rows are validated, and the `ValidationError` has a key for each error,
+  such as `lines.0.price`, or `lines.0` when it isn't about one field.
+- Everything is saved together or not at all. Each row is saved with
+  `full_clean()` and `save()`, except those that didn't change.
+- `HasuraResource.extend(lines={...})` adds columns.
+- With your own `write_backend`, the rows are passed to it as nested dicts.
+
 ### Caller-declared root arguments (opt-in)
 
 `hasura_resource(..., insert_arguments=None, update_arguments=None)` accepts

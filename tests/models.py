@@ -12,6 +12,7 @@ imports it.
 
 from __future__ import annotations
 
+from django.core.exceptions import ValidationError
 from django.db import models
 from django_choices_field import IntegerChoicesField, TextChoicesField
 
@@ -95,10 +96,40 @@ class ChapterModel(models.Model):
         app_label = "tests"
 
 
+class InvoiceModel(models.Model):
+    title = models.CharField(max_length=20)
+
+    class Meta:
+        app_label = "tests"
+
+
+class InvoiceLineModel(models.Model):
+    invoice = models.ForeignKey(
+        InvoiceModel, on_delete=models.CASCADE, related_name="lines"
+    )
+    title = models.CharField(max_length=20)
+    price = models.PositiveIntegerField(default=0)
+    author = models.ForeignKey(
+        AuthorModel, on_delete=models.CASCADE, null=True, blank=True
+    )
+    note = models.CharField(max_length=20, blank=True)
+
+    class Meta:
+        app_label = "tests"
+        order_with_respect_to = "invoice"
+
+    def clean(self):
+        self.note = self.note or self.title.upper()
+        if self.title == "free" and self.price:
+            raise ValidationError("A free line has no price.")
+
+
 __all__ = [
     "AuthorModel",
     "BookModel",
     "ChapterModel",
+    "InvoiceLineModel",
+    "InvoiceModel",
     "NoteModel",
     "TagModel",
     "TaskModel",

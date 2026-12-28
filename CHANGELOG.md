@@ -14,7 +14,7 @@ and this project adheres to
   only the rows `get_queryset` returns. A linked row must be one that the
   `get_queryset` of its type returns; otherwise that field gets a
   `ValidationError`. The saved row is read again for the client's selection,
-  so annotated fields work. `nested` and `field_id_decode` still need a
+  so annotated fields work, and values set in `clean()` are saved. `nested` and `field_id_decode` still need a
   `write_backend`.
 - `get_queryset` is optional on `hasura_resource`. Without it, the
   `get_queryset` of the node type is used, so one rule covers lists, details
@@ -24,6 +24,9 @@ and this project adheres to
 - `HasuraResource.change(info, id, method, **values)` is the body of a mutation
   that calls a model method: it loads the row within the same scope, sets
   `values`, calls the method, saves, and reads the row again for the client.
+- `lines={"lines": [...]}` on `hasura_resource` saves a row together with its
+  child rows: the client sends the whole list, and rows are changed, added,
+  deleted and ordered to match it. Errors name their row.
 - `<resource>_delete_preview(where)` says how many records of which models a
   delete would take with it, or which ones block it, and deletes nothing. Every
   resource with `delete` has it.

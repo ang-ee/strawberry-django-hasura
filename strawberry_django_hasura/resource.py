@@ -297,6 +297,7 @@ class HasuraResource:
         writable: Sequence[str] = (),
         insertable: Sequence[str] = (),
         updatable: Sequence[str] = (),
+        lines: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         """Add columns to the lists this resource was made with.
 
@@ -326,6 +327,12 @@ class HasuraResource:
             # None means every editable column, so it needs nothing added
             if options[name] is not None:
                 options[name] = [*options[name], *columns]
+        if lines:
+            known = options["lines"] or {}
+            options["lines"] = known | {
+                name: [*known.get(name, ()), *columns]
+                for name, columns in lines.items()
+            }
         rebuilt = hasura_resource(**options)
         for holder in ("query", "mutation"):
             new = {
@@ -726,6 +733,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     insertable: list[str] | None = None,
     updatable: list[str] | None = None,
     nested: list[NestedInsert] | None = None,
+    lines: Mapping[str, Sequence[str]] | None = None,
     insert: bool = True,
     update: bool = True,
     delete: bool = True,
@@ -793,7 +801,11 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     ``updatable`` override that shared allowlist for insert and update
     separately. ``nested`` declares to-many child relations exposed as Hasura
     array-relationship inserts (:class:`NestedInsert`); it requires
-    ``insert=True``. ``insert`` / ``update`` / ``delete``
+    ``insert=True``. ``lines`` maps to-many child relations to their writable
+    columns: ``lines={"lines": ["title", "price"]}``. The insert and ``_set``
+    inputs then take all the child rows as ``{data: [...]}``, and the default
+    backend saves them with the row (see ``CONTRACT.md``).
+    ``insert`` / ``update`` / ``delete``
     mirror Hasura table mutation operation permissions: disabling one removes
     its root and the input types used only by that operation.
     ``insert_arguments`` / ``update_arguments`` map root argument names to
@@ -842,7 +854,12 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
                 "nested= and field_id_decode= require a write_backend"
             )
         write_backend = ModelWriteBackend(
-            node, model, id_column, get_queryset, row_by_id
+            node,
+            model,
+            id_column,
+            get_queryset,
+            row_by_id,
+            {name: _child_relation(model, name) for name in lines or {}},
         )
     insert_arguments = dict(insert_arguments or {})
     update_arguments = dict(update_arguments or {})
@@ -958,6 +975,15 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
         raise TypeError(
             "nested= declares insert-only input types; it requires insert=True"
         )
+    nested_specs += tuple(
+        NestedInsert(
+            relation=name,
+            model=_child_relation(model, name).related_model,
+            insertable=columns,
+            id_column=id_column,
+        )
+        for name, columns in (lines or {}).items()
+    )
     nested_input_types: dict[str, type] = {}
     nested_arr_input_types: dict[str, type] = {}
     for spec in nested_specs:
@@ -1027,9 +1053,16 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
                 )
                 | None
                 for field in set_fields
+            }
+            | {
+                name: nested_arr_input_types[name] | None
+                for name in lines or {}
             },
             module=module,
-            defaults={field.name: UNSET for field in set_fields},
+            defaults={
+                name: UNSET
+                for name in [*(f.name for f in set_fields), *(lines or {})]
+            },
         )
 
     pk_columns_input: type | None = None
