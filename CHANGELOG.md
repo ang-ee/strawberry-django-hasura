@@ -21,6 +21,9 @@ and this project adheres to
   and links.
 - `HasuraResource.row_by_id(info, id)` gives a handwritten mutation its row,
   within the same scope.
+- `HasuraResource.change(info, id, method, **values)` is the body of a mutation
+  that calls a model method: it loads the row within the same scope, sets
+  `values`, calls the method, saves, and reads the row again for the client.
 - `HasuraResource.extend(filterable=[...], sortable=[...], ...)` lets another
   app add columns to a resource, so that the fields it adds to the model can be
   filtered, sorted, grouped and written. Call it before the schema is built.

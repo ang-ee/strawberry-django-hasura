@@ -510,6 +510,24 @@ type notes_group {
   additive).
 
 
+## Mutations that call a model method
+
+A handwritten mutation can leave loading, saving and reading back to the
+resource:
+
+```python
+@strawberry.type
+class Mutation(posts.mutation):
+    @strawberry.mutation
+    def publish_post(self, info: Info, id: strawberry.ID) -> Post | None:
+        return posts.change(info, id, models.Post.publish)
+```
+
+The row is loaded within `get_queryset`, so an id outside it raises
+`DoesNotExist`. The method and the save share a transaction. The answer is
+`null` when `get_queryset` no longer returns the saved row. Keyword arguments
+are set on the row before the method is called.
+
 ## Extending a resource from another app
 
 An app that adds fields to another app's model adds them to its resource too:

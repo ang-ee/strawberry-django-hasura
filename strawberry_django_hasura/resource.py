@@ -45,6 +45,7 @@ from typing import Any, Protocol, cast
 
 import strawberry
 from django.core.exceptions import FieldDoesNotExist
+from django.db import transaction
 from django.db.models import Choices, Field, Model, Q, QuerySet
 from strawberry import UNSET
 from strawberry.types import get_object_definition
@@ -259,6 +260,30 @@ class HasuraResource:
     row_model: type[Model] | None = None
     row_by_id: Callable[[strawberry.Info, str], QuerySet[Any]] | None = None
     options: Mapping[str, Any] | None = None
+
+    def change(
+        self,
+        info: strawberry.Info,
+        id: str,
+        method: Callable[[Any], Any],
+        **values: Any,
+    ) -> Any | None:
+        """Call ``method`` on one row, save it and return it for the client.
+
+        For a mutation that calls a model method, such as
+        ``posts.change(info, id, Post.publish)``. ``values`` are set on the
+        row first. The saved row is read again for the client's selection,
+        and is ``None`` when ``get_queryset`` no longer returns it.
+        """
+        if self.row_by_id is None:
+            raise TypeError(f"{self.name} was not made by hasura_resource")
+        with transaction.atomic():
+            row = self.row_by_id(info, id).get()
+            for name, value in values.items():
+                setattr(row, name, value)
+            method(row)
+            row.save()
+        return _optimize_queryset(self.row_by_id(info, id), info).first()
 
     def extend(
         self,
