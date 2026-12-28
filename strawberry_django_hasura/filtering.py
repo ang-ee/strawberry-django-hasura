@@ -239,17 +239,27 @@ def _has_to_many_lookup(model: type[Model], predicate: Q) -> bool:
     return False
 
 
-def where_to_q(where: Any, *, id_column: str = "pk", path: str = "") -> Q:
+def where_to_q(
+    where: Any,
+    *,
+    id_column: str = "pk",
+    path: str = "",
+    model: type[Model] | None = None,
+) -> Q:
     """Turn a ``<res>_bool_exp`` into a ``Q``.
 
     ``id_column`` is the Django field behind ``id``, here and on linked
-    records. ``path`` is the link ``where`` is about, such as ``"book__"``.
+    records. ``path`` is the link ``where`` is about, such as ``"book__"``, and
+    ``model`` the model it leads to. Only a filter through a link to many rows
+    needs ``model``.
     """
     if where is None or where is UNSET:
         return Q()
 
-    def translate(value: Any, path: str = path) -> Q:
-        return where_to_q(value, id_column=id_column, path=path)
+    def translate(
+        value: Any, path: str = path, model: type[Model] | None = model
+    ) -> Q:
+        return where_to_q(value, id_column=id_column, path=path, model=model)
 
     q = Q()
     for f in dataclasses.fields(where):
@@ -267,7 +277,16 @@ def where_to_q(where: Any, *, id_column: str = "pk", path: str = "") -> Q:
         elif f.name == _NOT:
             q &= ~translate(val)
         elif hasattr(val, _AND):
-            q &= translate(val, f"{path}{f.name}__")
+            link = model._meta.get_field(f.name) if model else None
+            linked: Any = link and link.related_model
+            if model and link and (link.many_to_many or link.one_to_many):
+                # As in Hasura, each condition asks if there is such a row, so
+                # two of them can be met by different rows.
+                rows = linked._base_manager.filter(translate(val, "", linked))
+                having = model._base_manager.filter(**{f"{f.name}__in": rows})
+                q &= Q(**{f"{path}pk__in": having.values("pk")})
+            else:
+                q &= translate(val, f"{path}{f.name}__", linked)
         else:
             column = id_column if f.name == "id" else f.name
             q &= comparison_to_q(f"{path}{column}", val)

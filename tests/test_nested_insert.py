@@ -326,7 +326,7 @@ def test_nested_back_fk_in_insertable_fails_fast():
     """The FK back to the parent is supplied by the nesting; allowlisting it
     raises instead of being silently dropped."""
 
-    with pytest.raises(TypeError, match="foreign key back to the parent"):
+    with pytest.raises(TypeError, match="links back to the parent"):
         _book_with_chapters_resource(lines={"chapters": ["book", "title"]})
 
 

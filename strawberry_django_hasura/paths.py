@@ -19,3 +19,11 @@ def path_column(model: type[Model], path: str) -> tuple[Any, bool]:
         path.split(LOOKUP_SEP), model._meta, fail_on_missing=True
     )
     return targets[0], any(step.m2m for step in steps)
+
+
+def ends_at_link(model: type[Model], path: str) -> bool:
+    """Whether ``path`` ends at a link instead of a column."""
+    _, field, _, _ = Query(model).names_to_path(
+        path.split(LOOKUP_SEP), model._meta, fail_on_missing=True
+    )
+    return bool(field.is_relation)

@@ -32,9 +32,16 @@ and this project adheres to
 - `HasuraResource.extend(filterable=[...], sortable=[...], ...)` lets another
   app add columns to a resource, so that the fields it adds to the model can be
   filtered, sorted, grouped and written. Call it before the schema is built.
+- `filterable` paths can go through a link to many rows. `tags__name` is the
+  filter `tags: {name: {...}}`, which asks if there is such a row, as in Hasura.
+- `lines=` also saves rows that point to their parent with a
+  `GenericForeignKey`.
 
 ### Changed
 
+- **Breaking:** with an `id_column`, a path in `filterable` that ends at a link,
+  such as `folder`, is refused. It compared database keys, and failed for a
+  public id. Use `folder__sqid`.
 - **Breaking:** build every schema with `config=hasura_config()`. Types are no
   longer renamed one by one, so without it a client sees `orderBy`. The config
   is Strawberry's `auto_camel_case=False`, which also keeps the class name of a

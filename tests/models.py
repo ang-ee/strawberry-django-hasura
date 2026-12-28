@@ -12,6 +12,11 @@ imports it.
 
 from __future__ import annotations
 
+from django.contrib.contenttypes.fields import (
+    GenericForeignKey,
+    GenericRelation,
+)
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models.lookups import In
@@ -106,8 +111,26 @@ class ChapterModel(models.Model):
         app_label = "tests"
 
 
+class LabelModel(models.Model):
+    """A tag on a row of any model."""
+
+    tag = models.ForeignKey(TagModel, on_delete=models.CASCADE)
+    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+    object_id = models.PositiveBigIntegerField()
+    target = GenericForeignKey()
+
+    class Meta:
+        app_label = "tests"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tag", "content_type", "object_id"], name="label_once"
+            )
+        ]
+
+
 class InvoiceModel(models.Model):
     title = models.CharField(max_length=20)
+    labels = GenericRelation(LabelModel)
 
     class Meta:
         app_label = "tests"
@@ -140,6 +163,7 @@ __all__ = [
     "ChapterModel",
     "InvoiceLineModel",
     "InvoiceModel",
+    "LabelModel",
     "NoteModel",
     "TagModel",
     "TaskModel",

@@ -388,7 +388,7 @@ def make_groups_field(
         qs: QuerySet[Any] = get_queryset(info)
         return filter_queryset(
             qs,
-            where_to_q(where, id_column=id_column),
+            where_to_q(where, id_column=id_column, model=builder.model),
             prepare_queryset=prepare_filter_queryset,
         )
 

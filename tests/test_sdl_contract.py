@@ -383,14 +383,6 @@ def test_direct_relation_filter_keeps_its_existing_scalar_shape():
     assert result.data["chapters"] == [{"title": "Keep"}]
 
 
-def test_filterable_path_rejects_a_to_many_segment_at_build_time():
-    with pytest.raises(
-        FilterablePathError,
-        match="to-many link",
-    ):
-        _chapter_resource(filterable=["book__tags__name"])
-
-
 def test_filterable_path_rejects_a_to_many_terminal_at_build_time():
     with pytest.raises(
         FilterablePathError,

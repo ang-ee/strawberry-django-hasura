@@ -238,5 +238,5 @@ def test_extend_adds_columns(invoice):
 
 
 def test_the_columns_must_be_writable():
-    with pytest.raises(TypeError, match="foreign key back"):
+    with pytest.raises(TypeError, match="links back to the parent"):
         build(lines={"lines": ["invoice"]})

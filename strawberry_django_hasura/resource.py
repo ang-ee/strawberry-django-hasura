@@ -50,14 +50,14 @@ from .inputs import (
     input_type,
     name_like_hasura,
 )
-from .mutations import ModelWriteBackend, input_to_dict
+from .mutations import ModelWriteBackend, back_columns, input_to_dict
 from .ordering import (
     SortAlias,
     apply_ordering,
     prepare_sort_aliases,
     validate_sortable,
 )
-from .paths import path_column
+from .paths import ends_at_link, path_column
 
 
 class FilterablePathError(ValueError):
@@ -244,6 +244,11 @@ def _filter_wire_path(model: type[Model], path: str, id_column: str) -> str:
             f"filterable path {path!r} on {model.__name__} is the database "
             f"key; its public id is {link + name!r}"
         )
+    if id_column != "pk" and ends_at_link(model, path):
+        raise FilterablePathError(
+            f"filterable path {path!r} on {model.__name__} compares the "
+            f"database key; its public id is '{path}__{id_column}'"
+        )
     return path
 
 
@@ -251,7 +256,7 @@ def _filter_column(model: type[Model], path: str) -> Any:
     """The column a filter compares.
 
     A plain link to many rows is allowed: ``tags`` asks if one of them is
-    linked. A longer path must not go through one.
+    linked. A longer path can go through one, but must end at a column.
     """
     try:
         column, to_many = path_column(model, path)
@@ -259,10 +264,10 @@ def _filter_column(model: type[Model], path: str) -> Any:
         raise FilterablePathError(
             f"{model.__name__} can't be filtered by {path!r}: {error}"
         ) from error
-    if to_many and "__" in path:
+    if to_many and "__" in path and ends_at_link(model, path):
         raise FilterablePathError(
             f"{model.__name__} can't be filtered by {path!r}: "
-            "it goes through a to-many link"
+            "it ends at a to-many link; add the column to compare"
         )
     return column
 
@@ -370,7 +375,7 @@ def _insert_input_type(
 
 
 def _child_relation(model: type[Model], relation: str) -> Any:
-    """The reverse foreign key ``relation`` names, or raise.
+    """The link to many rows that ``relation`` names, or raise.
 
     Takes the ``related_name``, or ``line`` and ``line_set`` without one.
     """
@@ -442,8 +447,9 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     ``insertable`` and ``updatable`` differ from it for one operation.
     ``insert``, ``update`` and ``delete`` switch an operation off.
     ``lines={"lines": ["title", "price"]}`` saves the rows that point to this
-    one together with it. strawberry-django validates and saves, unless
-    ``write_backend`` does.
+    one together with it. They do so by a foreign key or a generic one, with a
+    ``GenericRelation`` on ``model``. strawberry-django validates and saves,
+    unless ``write_backend`` does.
 
     **Rows.** ``get_queryset(info)`` returns the rows this client may use, by
     default through the ``get_queryset`` of ``node``. An update, a delete and
@@ -536,10 +542,9 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     nested_arr_input_types: dict[str, type] = {}
     for relation, columns in (lines or {}).items():
         reverse = _child_relation(model, relation)
-        back_fk = reverse.field.name
-        if back_fk in columns:
+        if back := set(back_columns(reverse)) & set(columns):
             raise TypeError(
-                f"column {back_fk!r} is the foreign key back to the parent; "
+                f"column {back.pop()!r} links back to the parent; "
                 "it is set for each line"
             )
         nested_inserts.append(NestedInsert(relation, reverse.related_model))
@@ -601,7 +606,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
     ) -> QuerySet[Any]:
         return filter_queryset(
             source(info),
-            where_to_q(where, id_column=id_column),
+            where_to_q(where, id_column=id_column, model=model),
             prepare_queryset=prepare_filter_queryset,
         )
 

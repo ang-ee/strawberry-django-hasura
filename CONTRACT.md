@@ -68,8 +68,10 @@ update_invoices_by_pk(pk_columns: {id: "1"}, _set: {
 - Everything is saved together or not at all. Each row is saved with
   `full_clean()` and `save()`, except those that didn't change.
 - `HasuraResource.extend(lines={...})` adds columns.
+- The rows can also point to their parent with a `GenericForeignKey`. Name the
+  parent's `GenericRelation`; the two columns of the link are set for each row.
 - The key is the `related_name`, or `line` and `line_set` without one. A name
-  that isn't a reverse foreign key is refused while the resource is built, and
+  that isn't such a link is refused while the resource is built, and
   so is listing the foreign key back to the parent.
 - With your own `write_backend`, the rows are passed to it as nested dicts:
   `{"lines": {"data": [{...}]}}`.
@@ -109,7 +111,7 @@ The resource composes a parent-key subquery for to-many predicates so matching
 multiple related values still yields one parent row. Lists, aggregate nodes,
 measures, groups, and group counts all preserve that parent cardinality.
 
-A path through to-one relations filters by the linked record, as in Hasura.
+A path through relations filters by the linked record, as in Hasura.
 `filterable=["project__id", "project__title"]` gives:
 
 ```graphql
@@ -130,11 +132,27 @@ refine sends this for a filter on the field `project.title`. `id` is the
 resource's `id_column` on the linked record too: with `id_column="sqid"`,
 declare `project__sqid`. Declaring the database key instead is refused.
 
-Every segment but the last must be a to-one relation (FK / one-to-one). A
-to-many relation anywhere in a path, and an unknown field, raise
-`FilterablePathError` while the resource is built. The last segment may be a
-scalar column, or a relation, which compares its target field's scalar type. A
-relation can't be filterable both as a value (`project`) and by its fields
+A path can also go through a relation to many rows, such as a many-to-many
+field, a reverse foreign key or a `GenericRelation`. As in Hasura, the filter
+then asks if there is such a row. With `filterable=["labels__tag__name"]`:
+
+| `where` | Finds |
+| --- | --- |
+| `{labels: {tag: {name: {_eq: "red"}}}}` | Rows labelled red |
+| `{_and: [{labels: {…red}}, {labels: {…blue}}]}` | Rows with both labels |
+| `{_not: {labels: {…red}}}` | Rows without the label red |
+| `{_not: {labels: {}}}` | Rows without any label |
+
+Conditions inside one `labels: {…}` are about the same row.
+
+These paths raise `FilterablePathError` while the resource is built:
+
+- one with an unknown field,
+- one of several segments that ends at a relation to many rows,
+- one that ends at a relation when `id_column` isn't the primary key, because
+  it would compare database keys. Declare `labels__sqid` instead.
+
+A relation can't be filterable both as a value (`project`) and by its fields
 (`project__title`).
 
 Grouping by a foreign key gives a key with the attname suffix, such as

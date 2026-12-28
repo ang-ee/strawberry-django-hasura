@@ -28,8 +28,8 @@ class ModelWriteBackend:
     The saved row is read again for the client's selection, and is ``None``
     when ``get_queryset`` no longer returns it.
 
-    ``lines`` are the reverse foreign keys whose rows are saved with this one,
-    by wire name.
+    ``lines`` are the reverse foreign keys and generic relations whose rows are
+    saved with this one, by wire name.
     """
 
     node: type
@@ -37,7 +37,7 @@ class ModelWriteBackend:
     id_column: str
     get_queryset: Callable[[strawberry.Info], QuerySet[Any]]
     row_by_id: Callable[[strawberry.Info, str], QuerySet[Any]]
-    lines: Mapping[str, ManyToOneRel] = dataclass_field(default_factory=dict)
+    lines: Mapping[str, Any] = dataclass_field(default_factory=dict)
 
     def create(self, info: strawberry.Info, data: dict[str, Any]) -> Any:
         data, lines = self._split(data)
@@ -104,8 +104,14 @@ class ModelWriteBackend:
         for name, rows in lines.items():
             relation = self.lines[name]
             model = relation.related_model
-            node = _linked_types(self.node).get(relation.get_accessor_name())
-            manager = getattr(parent, relation.get_accessor_name())
+            by_key = isinstance(relation, ManyToOneRel)
+            accessor = (
+                relation.get_accessor_name() if by_key else relation.name
+            )
+            node = _linked_types(self.node).get(accessor)
+            manager = getattr(parent, accessor)
+            owner = (parent,) if by_key else (manager.content_type, parent.pk)
+            back = dict(zip(back_columns(relation), owner, strict=True))
             current = {
                 str(getattr(line, self.id_column)): line
                 for line in run_type_get_queryset(manager.all(), node, info)
@@ -123,8 +129,7 @@ class ModelWriteBackend:
                         {k: v for k, v in row.items() if k != "id"},
                     )
                     if line is None:
-                        values[relation.field.name] = parent
-                        line = self._save(info, model(), values)
+                        line = self._save(info, model(**back), values)
                     elif any(getattr(line, k) != v for k, v in values.items()):
                         self._save(info, line, values)
                     saved.append(line)
@@ -134,8 +139,10 @@ class ModelWriteBackend:
                         if key != NON_FIELD_ERRORS:
                             path.append(key)
                         errors[".".join(path)] = found
-            if not errors and (
-                model._meta.order_with_respect_to == relation.field
+            if (
+                not errors
+                and by_key
+                and model._meta.order_with_respect_to == relation.field
             ):
                 order = [line._order for line in saved]
                 if order != sorted(order):
@@ -184,6 +191,14 @@ class ModelWriteBackend:
         if errors:
             raise ValidationError(errors)
         return data | linked
+
+
+def back_columns(relation: Any) -> tuple[str, ...]:
+    """The columns that say which row a line belongs to."""
+    if isinstance(relation, ManyToOneRel):
+        return (relation.field.name,)
+    # A generic link stores the kind of row and its key.
+    return relation.content_type_field_name, relation.object_id_field_name
 
 
 def _linked_types(node: type | None) -> dict[str, Any]:
