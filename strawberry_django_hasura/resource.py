@@ -66,6 +66,7 @@ from .connection import (
     make_aggregate_container,
     paginate,
 )
+from .deletion import DeletePreview, delete_preview
 from .filtering import _filter_lookups, filter_queryset, where_to_q
 from .grouping import (
     GroupByExpressionProvider,
@@ -260,6 +261,7 @@ class HasuraResource:
     row_model: type[Model] | None = None
     row_by_id: Callable[[strawberry.Info, str], QuerySet[Any]] | None = None
     options: Mapping[str, Any] | None = None
+    delete_preview_root: str | None = None
 
     def change(
         self,
@@ -1211,6 +1213,28 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
         query_fields[groups_root] = groups_field
     if groups_count_field is not None and groups_count_root is not None:
         query_fields[groups_count_root] = groups_count_field
+    delete_preview_root = (
+        f"{res}_delete_preview" if "delete" in operations else None
+    )
+    if delete_preview_root is not None:
+
+        def resolve_delete_preview(
+            self: Any, info: strawberry.Info, where: Any
+        ) -> DeletePreview:
+            return delete_preview(filtered(info, where))
+
+        resolve_delete_preview.__annotations__ = {
+            "self": Any,
+            "info": strawberry.Info,
+            "where": bool_exp,
+            "return": DeletePreview,
+        }
+        query_fields[delete_preview_root] = strawberry.field(
+            resolver=django_resolver(resolve_delete_preview),
+            name=delete_preview_root,
+            description="What deleting these records would do. "
+            "Nothing is deleted.",
+        )
     query = strawberry.type(type(f"{res}__query", (), query_fields))
 
     # --- root mutation fields ------------------------------------------------
@@ -1350,6 +1374,7 @@ def hasura_resource(  # noqa: PLR0913 — declarative builder: one knob per face
         insert_one_root=insert_one_root,
         update_by_pk_root=update_by_pk_root,
         delete_by_pk_root=delete_by_pk_root,
+        delete_preview_root=delete_preview_root,
         enabled_operations=operations,
         insertable_fields=(
             tuple(column.name for column in insert_fields) if insert else ()

@@ -34,6 +34,14 @@ the optional `aggregate_name` override; an override must be unique in a schema.
     `sum`/`avg`/`min`/`max` over a `DecimalField` stay exact `Decimal` (the
     aggregates library types them straight from the column) — only the
     statistical `stddev`/`variance` are `Float`, as their result is.
+- **Delete preview** —
+  `notes_delete_preview(where: notes_bool_exp!): DeletePreview!`, when the
+  resource has `delete`. Not part of Hasura.
+  - `type DeletePreview { deletes: [RecordCount!]!, blocked: [RecordCount!]! }`
+  - `type RecordCount { model: String!, count: Int! }`, where `model` is
+    Django's label, such as `notes.Note`.
+  - When `blocked` isn't empty the delete would be refused, and `deletes` is
+    empty.
 
 ## Mutations (provider derives these operation names)
 

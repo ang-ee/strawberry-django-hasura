@@ -24,6 +24,9 @@ and this project adheres to
 - `HasuraResource.change(info, id, method, **values)` is the body of a mutation
   that calls a model method: it loads the row within the same scope, sets
   `values`, calls the method, saves, and reads the row again for the client.
+- `<resource>_delete_preview(where)` says how many records of which models a
+  delete would take with it, or which ones block it, and deletes nothing. Every
+  resource with `delete` has it.
 - `HasuraResource.extend(filterable=[...], sortable=[...], ...)` lets another
   app add columns to a resource, so that the fields it adds to the model can be
   filtered, sorted, grouped and written. Call it before the schema is built.
