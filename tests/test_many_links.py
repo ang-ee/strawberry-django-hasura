@@ -160,6 +160,21 @@ def test_filter_asks_if_there_is_such_a_row(labelled, where, titles):
     assert data["invoices_groups_count"] == count
 
 
+def test_filter_does_not_find_a_row_by_one_its_manager_hides(
+    tags, monkeypatch
+):
+    author = AuthorModel.objects.create(name="Ada")
+    book = BookModel.objects.create(title="A", author=author)
+    book.tags.add(tags["red"], tags["blue"])
+    visible = TagModel._base_manager.exclude(name="red")
+    monkeypatch.setattr(TagModel.objects, "get_queryset", visible.all)
+
+    query = """query($name: String!) {
+      authors(where: {bookmodel: {tags: {name: {_eq: $name}}}}) { name } }"""
+    assert run(query, name="blue") == {"authors": [{"name": "Ada"}]}
+    assert run(query, name="red") == {"authors": []}
+
+
 def test_filter_through_a_link_to_the_many_links_of_another(tags):
     author = AuthorModel.objects.create(name="Ada")
     for title, names in (("A", ["red", "blue"]), ("B", ["green"])):

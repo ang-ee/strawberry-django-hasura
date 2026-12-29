@@ -34,6 +34,8 @@ and this project adheres to
   filtered, sorted, grouped and written. Call it before the schema is built.
 - `filterable` paths can go through a link to many rows. `tags__name` is the
   filter `tags: {name: {...}}`, which asks if there is such a row, as in Hasura.
+  It looks through the default manager of the linked model, so a row that the
+  manager hides can't be found, or guessed, this way.
 - `lines=` also saves rows that point to their parent with a
   `GenericForeignKey`.
 

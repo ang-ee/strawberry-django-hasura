@@ -134,7 +134,8 @@ declare `project__sqid`. Declaring the database key instead is refused.
 
 A path can also go through a relation to many rows, such as a many-to-many
 field, a reverse foreign key or a `GenericRelation`. As in Hasura, the filter
-then asks if there is such a row. With `filterable=["labels__tag__name"]`:
+then asks if there is such a row, among those that the linked model's default
+manager returns. With `filterable=["labels__tag__name"]`:
 
 | `where` | Finds |
 | --- | --- |

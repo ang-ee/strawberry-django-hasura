@@ -282,7 +282,9 @@ def where_to_q(
             if model and link and (link.many_to_many or link.one_to_many):
                 # As in Hasura, each condition asks if there is such a row, so
                 # two of them can be met by different rows.
-                rows = linked._base_manager.filter(translate(val, "", linked))
+                rows = linked._default_manager.filter(
+                    translate(val, "", linked)
+                )
                 having = model._base_manager.filter(**{f"{f.name}__in": rows})
                 q &= Q(**{f"{path}pk__in": having.values("pk")})
             else:
